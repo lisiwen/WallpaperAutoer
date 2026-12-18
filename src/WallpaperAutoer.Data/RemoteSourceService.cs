@@ -570,6 +570,27 @@ public sealed class RemoteSourceService
         return true;
     }
 
+    public async Task<bool> DeleteRemoteDirectoryAsync(RemoteSourceConfig source, string remoteDirPathOrUrl, CancellationToken ct = default)
+    {
+        if (source.Kind == SourceKind.RemoteSmb)
+        {
+            if (!string.IsNullOrWhiteSpace(source.Username))
+                TryConnectNetResource(source.Address.Trim().TrimEnd('\\'), source.Username, source.Password);
+            string dir = remoteDirPathOrUrl.Trim().TrimEnd('\\');
+            if (!Directory.Exists(dir))
+                return false;
+            await Task.Run(() => Directory.Delete(dir, recursive: true), ct);
+            return true;
+        }
+
+        string url = remoteDirPathOrUrl.TrimEnd('/') + "/";
+        using var req = new HttpRequestMessage(HttpMethod.Delete, url);
+        ApplyBasicAuth(req, source);
+        using var resp = await Http.SendAsync(req, ct);
+        resp.EnsureSuccessStatusCode();
+        return true;
+    }
+
     public async Task<byte[]> FetchBytesAsync(
         RemoteSourceConfig source,
         string remotePathOrUrl,

@@ -20,6 +20,11 @@ using WinForms = System.Windows.Forms;
 
 namespace WallpaperAutoer.App.Windows;
 
+public sealed record BreadcrumbSegment(string Label, string FullPath, bool IsFirst = false)
+{
+    public Visibility SeparatorVisibility => IsFirst ? Visibility.Collapsed : Visibility.Visible;
+}
+
 public sealed class FolderSidebarItem
 {
     public long? FolderId { get; init; }
@@ -34,7 +39,12 @@ public sealed class LibraryItemViewModel : INotifyPropertyChanged
     private bool _isSelected;
 
     public WallpaperItem Item { get; }
+    public bool IsFolder { get; }
+    public string FolderPath { get; }
     public bool ThumbnailRequested { get; set; }
+
+    public Visibility FolderVisibility => IsFolder ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ImageVisibility => IsFolder ? Visibility.Collapsed : Visibility.Visible;
 
     public BitmapSource? Thumbnail
     {
@@ -65,7 +75,24 @@ public sealed class LibraryItemViewModel : INotifyPropertyChanged
         ? Path.GetFileName(Item.FilePath)
         : Item.FileName;
 
-    public LibraryItemViewModel(WallpaperItem item) => Item = item;
+    public LibraryItemViewModel(WallpaperItem item)
+    {
+        Item = item;
+        IsFolder = false;
+        FolderPath = string.Empty;
+    }
+
+    public LibraryItemViewModel(string folderPath, string folderName)
+    {
+        IsFolder = true;
+        FolderPath = folderPath;
+        Item = new WallpaperItem
+        {
+            FilePath = folderPath,
+            FileName = folderName,
+            SourceKind = SourceKind.Local
+        };
+    }
 
     public void RefreshFavorite() => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FavoriteStar)));
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -308,6 +335,9 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     private bool _isBoxSelecting;
     private int _gridColumns = 4;
     private long? _selectedFolderId;
+    private string? _localCurrentDir;
+    private readonly List<LibraryItemViewModel> _localFolderItems = new();
+    private readonly List<LanImageViewModel> _lanFolderItems = new();
     private bool _suppressFolderSelect;
     // Start suppressed: XAML parsing of GlobalThemeCombo (SelectedIndex=0) fires
     // SelectionChanged during InitializeComponent, before LoadSettingsPage runs.
@@ -318,6 +348,23 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
 
     private int _minRatingFilter;
     private OrientationFilter _orientationFilter = OrientationFilter.All;
+    private LibraryItemViewModel? _librarySelectionAnchor;
+    private LanImageViewModel? _lanSelectionAnchor;
+    private readonly Queue<LibraryItemViewModel> _localDeleteQueue = new();
+    private readonly HashSet<long> _localQueuedIds = new();
+    private int _localDeleteTotal;
+    private int _localDeleteDone;
+    private int _localDeleteFail;
+    private bool _localDeleteRunning;
+
+    private readonly Queue<LanImageViewModel> _remoteDeleteQueue = new();
+    private readonly HashSet<string> _remoteQueuedKeys = new(StringComparer.OrdinalIgnoreCase);
+    private int _remoteDeleteTotal;
+    private int _remoteDeleteDone;
+    private int _remoteDeleteFail;
+    private bool _remoteDeleteRunning;
+
+    private TaskCompletionSource<bool>? _deleteConfirmTcs;
 
     public MainWindow(
         MonitorManager manager,
@@ -335,6 +382,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         _hotkeys = hotkeys;
 
         InitializeComponent();
+        PreviewKeyDown += MainWindow_PreviewKeyDown;
         _localZoom = ClampGridZoom(_manager.Settings.LocalGridZoom);
         _wallhavenZoom = ClampGridZoom(_manager.Settings.WallhavenGridZoom);
         _lanZoom = ClampGridZoom(_manager.Settings.LanGridZoom);
@@ -465,6 +513,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     public void NavigateToLibraryFolder(long? folderId)
     {
         NavLibraryBtn.IsChecked = true;
+        var folder = folderId.HasValue ? _db.GetFolders().FirstOrDefault(f => f.Id == folderId.Value) : null;
+        _localCurrentDir = folder?.SourceKind == SourceKind.Local ? folder.Path : null;
         RefreshLeftFolders(folderId);
         RefreshLibrary();
     }
@@ -559,6 +609,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
 
         NavLibraryBtn.IsChecked = true;
+        _localCurrentDir = Path.GetDirectoryName(item.FilePath);
         RefreshLeftFolders(item.FolderId > 0 ? item.FolderId : null);
         RefreshLibrary();
 
@@ -918,10 +969,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         if (LeftFoldersList.SelectedItem is FolderSidebarItem item)
         {
             _selectedFolderId = item.FolderId;
+            var selectedFolder = item.FolderId.HasValue ? _db.GetFolders().FirstOrDefault(x => x.Id == item.FolderId.Value) : null;
+            _localCurrentDir = selectedFolder?.SourceKind == SourceKind.Local ? selectedFolder.Path : null;
             _suppressFolderSelect = true;
             try
             {
-                var selectedFolder = item.FolderId.HasValue ? _db.GetFolders().FirstOrDefault(x => x.Id == item.FolderId.Value) : null;
                 LocalIncludeSubfoldersCheck.IsChecked = selectedFolder?.IncludeSubfolders ?? true;
             }
             finally { _suppressFolderSelect = false; }
@@ -973,14 +1025,22 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             return;
 
         _db.RemoveFolder(folderId);
+        if (_selectedFolderId == folderId) _localCurrentDir = null;
         RefreshLeftFolders(_selectedFolderId == folderId ? null : _selectedFolderId);
         RefreshLibrary();
         LoadPresetsPage();
         _manager.RefreshAllPlaylists();
     }
 
+    private static readonly HashSet<string> LocalImageExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif"
+    };
+
     private void RefreshLibrary()
     {
+        UpdateLocalPathBar();
+
         var items = _db.QueryWallpapers(
             _selectedFolderId.HasValue ? [_selectedFolderId.Value] : null,
             LibrarySearchBox.Text,
@@ -988,14 +1048,86 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             _minRatingFilter,
             _orientationFilter);
 
+        bool includeSub = LocalIncludeSubfoldersCheck?.IsChecked == true;
+        if (!string.IsNullOrWhiteSpace(_localCurrentDir) && Directory.Exists(_localCurrentDir))
+        {
+            string normDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_localCurrentDir));
+            string normPrefix = normDir + Path.DirectorySeparatorChar;
+            items = items.Where(it =>
+            {
+                if (string.IsNullOrWhiteSpace(it.FilePath)) return false;
+                if (includeSub)
+                    return it.FilePath.StartsWith(normPrefix, StringComparison.OrdinalIgnoreCase);
+                string? parent = Path.GetDirectoryName(it.FilePath);
+                return parent != null && string.Equals(Path.TrimEndingDirectorySeparator(parent), normDir, StringComparison.OrdinalIgnoreCase);
+            }).ToList();
+
+            // If IncludeSubfolders is off and DB has no entries for this subfolder yet, list direct image files on disk
+            if (items.Count == 0 &&
+                string.IsNullOrWhiteSpace(LibrarySearchBox.Text) &&
+                FavoritesOnlyCheck.IsChecked != true &&
+                _minRatingFilter == 0 &&
+                _orientationFilter == OrientationFilter.All)
+            {
+                try
+                {
+                    foreach (string file in Directory.EnumerateFiles(normDir))
+                    {
+                        if (!LocalImageExtensions.Contains(Path.GetExtension(file))) continue;
+                        var fi = new FileInfo(file);
+                        items.Add(new WallpaperItem
+                        {
+                            FolderId = _selectedFolderId ?? 0,
+                            FilePath = file,
+                            FileName = fi.Name,
+                            SourceKind = SourceKind.Local,
+                            FileSize = fi.Exists ? fi.Length : 0
+                        });
+                    }
+                }
+                catch { }
+            }
+        }
+
+        _localFolderItems.Clear();
+        bool noFilter = string.IsNullOrWhiteSpace(LibrarySearchBox.Text)
+            && FavoritesOnlyCheck.IsChecked != true
+            && _minRatingFilter == 0
+            && _orientationFilter == OrientationFilter.All;
+
+        if (noFilter)
+        {
+            if (!string.IsNullOrWhiteSpace(_localCurrentDir) && Directory.Exists(_localCurrentDir))
+            {
+                try
+                {
+                    foreach (string dir in Directory.EnumerateDirectories(_localCurrentDir).OrderBy(Path.GetFileName, StringComparer.OrdinalIgnoreCase))
+                    {
+                        var di = new DirectoryInfo(dir);
+                        if ((di.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
+                        _localFolderItems.Add(new LibraryItemViewModel(di.FullName, di.Name));
+                    }
+                }
+                catch { }
+            }
+            else if (!_selectedFolderId.HasValue)
+            {
+                foreach (var f in _db.GetFolders().Where(x => x.SourceKind == SourceKind.Local && Directory.Exists(x.Path)))
+                {
+                    _localFolderItems.Add(new LibraryItemViewModel(f.Path, f.DisplayName));
+                }
+            }
+        }
+
         _libraryItems.Clear();
         foreach (var it in items)
             _libraryItems.Add(new LibraryItemViewModel(it));
 
         RebuildGridRows();
-        LibraryStatusText.Text = $"共 {items.Count} 张壁纸";
+        string folderSuffix = _localFolderItems.Count > 0 ? $" · {_localFolderItems.Count} 个文件夹" : string.Empty;
+        LibraryStatusText.Text = $"共 {items.Count} 张壁纸{folderSuffix}";
         TitleBarCount.Text = $"共 {items.Count} 张";
-        LibrarySubtitle.Text = $"共 {items.Count} 张 · 双击卡片设为壁纸";
+        LibrarySubtitle.Text = $"共 {items.Count} 张{folderSuffix} · 双击卡片设为壁纸";
         UpdateSelectionTitle();
 
         if (ViewSplitBtn.IsChecked == true && _libraryItems.Count > 0)
@@ -1006,13 +1138,125 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     {
         _gridRows.Clear();
         int cols = Math.Max(1, _gridColumns);
-        for (int i = 0; i < _libraryItems.Count; i += cols)
+        var combined = new List<LibraryItemViewModel>(_localFolderItems.Count + _libraryItems.Count);
+        combined.AddRange(_localFolderItems);
+        combined.AddRange(_libraryItems);
+        for (int i = 0; i < combined.Count; i += cols)
         {
-            int count = Math.Min(cols, _libraryItems.Count - i);
+            int count = Math.Min(cols, combined.Count - i);
             var row = new List<LibraryItemViewModel>(count);
             for (int j = 0; j < count; j++)
-                row.Add(_libraryItems[i + j]);
+                row.Add(combined[i + j]);
             _gridRows.Add(row);
+        }
+    }
+
+    private void UpdateLocalPathBar()
+    {
+        if (LocalPathBar == null) return;
+        if (string.IsNullOrWhiteSpace(_localCurrentDir) || !Directory.Exists(_localCurrentDir))
+        {
+            LocalPathBar.Visibility = Visibility.Collapsed;
+            LocalBreadcrumbItems.ItemsSource = null;
+            return;
+        }
+
+        LocalPathBar.Visibility = Visibility.Visible;
+        string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_localCurrentDir));
+        var parent = Directory.GetParent(full);
+        LocalUpDirBtn.IsEnabled = parent != null;
+
+        var selectedRoot = _selectedFolderId.HasValue
+            ? _db.GetFolders().FirstOrDefault(f => f.Id == _selectedFolderId.Value)?.Path
+            : null;
+        bool isRootFolder = selectedRoot != null &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(selectedRoot)), full, StringComparison.OrdinalIgnoreCase);
+        LocalDeleteCurrentDirBtn.IsEnabled = parent != null && !isRootFolder;
+
+        var segments = new List<BreadcrumbSegment>();
+        var stack = new Stack<(string Label, string FullPath)>();
+        var cur = new DirectoryInfo(full);
+        while (cur != null)
+        {
+            string label = cur.Parent == null ? cur.FullName.TrimEnd('\\') : cur.Name;
+            stack.Push((label, cur.FullName));
+            cur = cur.Parent;
+        }
+        bool first = true;
+        while (stack.Count > 0)
+        {
+            var (label, path) = stack.Pop();
+            segments.Add(new BreadcrumbSegment(label, path, first));
+            first = false;
+        }
+        LocalBreadcrumbItems.ItemsSource = segments;
+    }
+
+    private void NavigateToLocalDirectory(string? dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath) || !Directory.Exists(dirPath)) return;
+        _localCurrentDir = Path.GetFullPath(dirPath);
+        RefreshLibrary();
+    }
+
+    private void LocalUpDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_localCurrentDir)) return;
+        var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(_localCurrentDir));
+        if (parent == null)
+        {
+            _localCurrentDir = null;
+            RefreshLibrary();
+            return;
+        }
+        NavigateToLocalDirectory(parent.FullName);
+    }
+
+    private void LocalBreadcrumbBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string path)
+            NavigateToLocalDirectory(path);
+    }
+
+    private void LocalOpenCurrentDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_localCurrentDir) || !Directory.Exists(_localCurrentDir)) return;
+        try { System.Diagnostics.Process.Start("explorer.exe", $"\"{_localCurrentDir}\""); }
+        catch { }
+    }
+
+    private void LocalDeleteCurrentDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_localCurrentDir) || !Directory.Exists(_localCurrentDir)) return;
+        DeleteLocalFolderWithConfirm(_localCurrentDir);
+    }
+
+    private void DeleteLocalFolderWithConfirm(string dirPath)
+    {
+        if (!Directory.Exists(dirPath)) return;
+        string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(dirPath));
+        if (MessageBox.Show($"确定将本地文件夹「{name}」及其内容移至回收站吗？", "删除本地文件夹",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            Microsoft.VisualBasic.FileIO.FileSystem.DeleteDirectory(
+                dirPath,
+                Microsoft.VisualBasic.FileIO.UIOption.OnlyErrorDialogs,
+                Microsoft.VisualBasic.FileIO.RecycleOption.SendToRecycleBin);
+
+            if (!string.IsNullOrWhiteSpace(_localCurrentDir) &&
+                string.Equals(Path.TrimEndingDirectorySeparator(_localCurrentDir), Path.TrimEndingDirectorySeparator(dirPath), StringComparison.OrdinalIgnoreCase))
+            {
+                _localCurrentDir = Directory.GetParent(Path.TrimEndingDirectorySeparator(dirPath))?.FullName;
+            }
+            ShowToast($"已将文件夹移至回收站：{name}", ToastKind.Success);
+            RefreshLibrary();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"删除文件夹失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -1065,7 +1309,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
 
     private async void Card_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is LibraryItemViewModel vm && !vm.ThumbnailRequested)
+        if (sender is FrameworkElement fe && fe.DataContext is LibraryItemViewModel vm && !vm.IsFolder && !vm.ThumbnailRequested)
         {
             vm.ThumbnailRequested = true;
             var bmp = await _thumbnails.GetThumbnailAsync(vm.Item.FilePath);
@@ -1074,9 +1318,68 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
     }
 
+    private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (DeleteConfirmOverlay.Visibility == Visibility.Visible)
+        {
+            if (e.Key == Key.Escape)
+            {
+                DeleteConfirmCancelBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Enter)
+            {
+                DeleteConfirmOkBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+            }
+            return;
+        }
+
+        if (e.Key != Key.Delete) return;
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
+
+        if (LibraryPage.Visibility == Visibility.Visible)
+        {
+            List<LibraryItemViewModel> selected = GridViewHost.Visibility == Visibility.Visible
+                ? _libraryItems.Where(x => x.IsSelected).ToList()
+                : SplitViewHost.Visibility == Visibility.Visible
+                    ? SplitListBox.SelectedItems.OfType<LibraryItemViewModel>().ToList()
+                    : TreeItemsList.SelectedItems.OfType<LibraryItemViewModel>().ToList();
+            if (selected.Count > 0)
+            {
+                _ = DeleteSelectedItemsAsync(selected);
+                e.Handled = true;
+            }
+        }
+        else if (LanPage.Visibility == Visibility.Visible)
+        {
+            var selected = _lanImages.Where(x => x.IsSelected).ToList();
+            if (selected.Count > 0)
+            {
+                _ = DeleteRemoteItemsAsync(selected);
+                e.Handled = true;
+            }
+        }
+    }
+
     private void Card_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not LibraryItemViewModel vm) return;
+
+        if (vm.IsFolder)
+        {
+            if (e.ClickCount == 2)
+            {
+                NavigateToLocalDirectory(vm.FolderPath);
+                e.Handled = true;
+                return;
+            }
+            foreach (var it in _localFolderItems) it.IsSelected = it == vm;
+            foreach (var it in _libraryItems) it.IsSelected = false;
+            UpdateSelectionTitle();
+            e.Handled = true;
+            return;
+        }
 
         if (e.ClickCount == 2)
         {
@@ -1085,12 +1388,38 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             return;
         }
 
-        if ((Keyboard.Modifiers & ModifierKeys.Control) == 0)
+        bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+        if (shift)
+        {
+            int targetIdx = _libraryItems.IndexOf(vm);
+            var anchor = _librarySelectionAnchor ?? _libraryItems.FirstOrDefault(x => x.IsSelected);
+            int anchorIdx = anchor != null ? _libraryItems.IndexOf(anchor) : -1;
+            if (anchorIdx < 0) anchorIdx = targetIdx;
+            if (!ctrl)
+            {
+                foreach (var it in _libraryItems) it.IsSelected = false;
+            }
+            int from = Math.Min(anchorIdx, targetIdx);
+            int to = Math.Max(anchorIdx, targetIdx);
+            for (int i = from; i <= to && i < _libraryItems.Count; i++)
+                _libraryItems[i].IsSelected = true;
+            if (_librarySelectionAnchor == null) _librarySelectionAnchor = vm;
+        }
+        else if (ctrl)
+        {
+            vm.IsSelected = !vm.IsSelected;
+            _librarySelectionAnchor = vm;
+        }
+        else
         {
             foreach (var it in _libraryItems)
                 if (it != vm) it.IsSelected = false;
+            vm.IsSelected = true;
+            _librarySelectionAnchor = vm;
         }
-        vm.IsSelected = !vm.IsSelected || (Keyboard.Modifiers & ModifierKeys.Control) == 0;
+
         UpdateSelectionTitle();
         e.Handled = true;
     }
@@ -1141,6 +1470,32 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     private void Card_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not LibraryItemViewModel vm) return;
+        if (vm.IsFolder)
+        {
+            foreach (var it in _localFolderItems) it.IsSelected = it == vm;
+            foreach (var it in _libraryItems) it.IsSelected = false;
+            var folderMenu = new ContextMenu();
+            var openMi = new MenuItem { Header = "📂 打开文件夹" };
+            openMi.Click += (_, _) => NavigateToLocalDirectory(vm.FolderPath);
+            folderMenu.Items.Add(openMi);
+
+            var explorerMi = new MenuItem { Header = "📁 在资源管理器中打开" };
+            explorerMi.Click += (_, _) =>
+            {
+                try { System.Diagnostics.Process.Start("explorer.exe", $"\"{vm.FolderPath}\""); } catch { }
+            };
+            folderMenu.Items.Add(explorerMi);
+
+            folderMenu.Items.Add(new Separator());
+            var delMi = new MenuItem { Header = "🗑 删除文件夹（移至回收站）" };
+            delMi.Click += (_, _) => DeleteLocalFolderWithConfirm(vm.FolderPath);
+            folderMenu.Items.Add(delMi);
+
+            folderMenu.PlacementTarget = fe;
+            folderMenu.IsOpen = true;
+            e.Handled = true;
+            return;
+        }
         if (!vm.IsSelected)
         {
             foreach (var it in _libraryItems) it.IsSelected = false;
@@ -1253,7 +1608,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     {
         var selected = _libraryItems.Where(x => x.IsSelected).ToList();
         if (selected.Count == 0) return;
-        DeleteSelectedItems(selected);
+        _ = DeleteSelectedItemsAsync(selected);
     }
 
     private async void SplitListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -1457,7 +1812,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         menu.Items.Add(copyMenu);
 
         var delItem = new MenuItem { Header = $"删除选中 ({selected.Count})" };
-        delItem.Click += (_, _) => DeleteSelectedItems(selected);
+        delItem.Click += (_, _) => _ = DeleteSelectedItemsAsync(selected);
         menu.Items.Add(delItem);
         ApplyFluentMenuStyle(menu);
         return menu;
@@ -1541,21 +1896,125 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         LibraryStatusText.Text = $"{(move ? "移动" : "复制")}完成：{ok} 个文件";
     }
 
-    private void DeleteSelectedItems(List<LibraryItemViewModel> selected)
+    private async Task<bool> ShowDeleteConfirmAsync(string title, string detail)
     {
-        if (MessageBox.Show($"确定删除选中的 {selected.Count} 个文件吗？", "确认删除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (!_manager.Settings.ConfirmBeforeDelete)
+            return true;
+
+        if (_deleteConfirmTcs != null)
+            return false;
+
+        _deleteConfirmTcs = new TaskCompletionSource<bool>();
+        DeleteConfirmTitle.Text = title;
+        DeleteConfirmDetail.Text = detail;
+        DeleteDontAskAgainCheck.IsChecked = false;
+        DeleteConfirmOverlay.Visibility = Visibility.Visible;
+        DeleteConfirmOkBtn.Focus();
+        return await _deleteConfirmTcs.Task;
+    }
+
+    private void DeleteConfirmOkBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (DeleteDontAskAgainCheck.IsChecked == true)
+        {
+            _manager.Settings.ConfirmBeforeDelete = false;
+            ConfirmDeleteCheck.IsChecked = false;
+            _manager.SaveSettings();
+        }
+        DeleteConfirmOverlay.Visibility = Visibility.Collapsed;
+        var tcs = _deleteConfirmTcs;
+        _deleteConfirmTcs = null;
+        tcs?.TrySetResult(true);
+    }
+
+    private void DeleteConfirmCancelBtn_Click(object sender, RoutedEventArgs e)
+    {
+        DeleteConfirmOverlay.Visibility = Visibility.Collapsed;
+        var tcs = _deleteConfirmTcs;
+        _deleteConfirmTcs = null;
+        tcs?.TrySetResult(false);
+    }
+
+    private async Task DeleteSelectedItemsAsync(List<LibraryItemViewModel> selected)
+    {
+        if (selected.Count == 0) return;
+        string detail = selected.Count == 1
+            ? $"即将永久删除以下本地文件：\n{selected[0].Item.FilePath}"
+            : $"即将永久删除选中的 {selected.Count} 个本地文件，例如：\n{selected[0].Item.FilePath}";
+        if (!await ShowDeleteConfirmAsync("确认删除本地壁纸", detail))
             return;
+
+        int added = 0;
         foreach (var vm in selected)
         {
-            try
+            if (_localQueuedIds.Add(vm.Item.Id))
             {
-                if (File.Exists(vm.Item.FilePath)) File.Delete(vm.Item.FilePath);
-                _db.DeleteWallpaperRecord(vm.Item.Id);
+                _localDeleteQueue.Enqueue(vm);
+                added++;
             }
-            catch { }
         }
-        RefreshLibrary();
-        _manager.RefreshAllPlaylists();
+        if (added == 0) return;
+
+        _localDeleteTotal += added;
+        LibraryDeleteProgressBar.Maximum = Math.Max(1, _localDeleteTotal);
+        LibraryDeleteProgressBar.Visibility = Visibility.Visible;
+        if (_localDeleteRunning)
+        {
+            LibraryStatusText.Text = $"已追加 {added} 个，正在删除 ({_localDeleteDone + _localDeleteFail}/{_localDeleteTotal})...";
+            return;
+        }
+
+        _localDeleteRunning = true;
+        try
+        {
+            while (_localDeleteQueue.Count > 0)
+            {
+                var vm = _localDeleteQueue.Dequeue();
+                int currentIdx = _localDeleteDone + _localDeleteFail + 1;
+                LibraryStatusText.Text = $"正在删除 ({currentIdx}/{_localDeleteTotal})：{vm.Item.FilePath}";
+                bool ok = await Task.Run(() =>
+                {
+                    try
+                    {
+                        if (File.Exists(vm.Item.FilePath)) File.Delete(vm.Item.FilePath);
+                        return true;
+                    }
+                    catch { return false; }
+                });
+
+                if (ok)
+                {
+                    _db.DeleteWallpaperRecord(vm.Item.Id);
+                    _libraryItems.Remove(vm);
+                    if (_librarySelectionAnchor == vm) _librarySelectionAnchor = null;
+                    _localDeleteDone++;
+                }
+                else
+                {
+                    _localDeleteFail++;
+                }
+                _localQueuedIds.Remove(vm.Item.Id);
+                LibraryDeleteProgressBar.Maximum = Math.Max(1, _localDeleteTotal);
+                LibraryDeleteProgressBar.Value = _localDeleteDone + _localDeleteFail;
+            }
+
+            RefreshLibrary();
+            _manager.RefreshAllPlaylists();
+            string msg = _localDeleteFail == 0
+                ? $"已删除 {_localDeleteDone} 个本地壁纸"
+                : $"已删除 {_localDeleteDone} 个本地壁纸，{_localDeleteFail} 个失败";
+            LibraryStatusText.Text = msg;
+            ShowToast(msg);
+        }
+        finally
+        {
+            LibraryDeleteProgressBar.Visibility = Visibility.Collapsed;
+            LibraryDeleteProgressBar.Value = 0;
+            _localDeleteTotal = 0;
+            _localDeleteDone = 0;
+            _localDeleteFail = 0;
+            _localDeleteRunning = false;
+        }
     }
 
     private bool _didBoxDrag;
@@ -2220,6 +2679,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         StartupCheck.IsChecked = s.LaunchAtStartup;
         FullscreenHideCheck.IsChecked = s.AutoHideWidgetOnFullscreen;
         FullscreenPauseCheck.IsChecked = s.PausePlaybackOnFullscreen;
+        ConfirmDeleteCheck.IsChecked = s.ConfirmBeforeDelete;
         PerformanceModeCombo.SelectedIndex = (int)s.PerformanceMode;
         WidgetStyleCombo.SelectedIndex = string.Equals(s.WidgetStyle, "SystemFluent", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         GlobalHotkeyBox.Text = s.ToggleAllWidgetsHotkey ?? string.Empty;
@@ -2321,6 +2781,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         s.LaunchAtStartup = StartupCheck.IsChecked == true;
         s.AutoHideWidgetOnFullscreen = FullscreenHideCheck.IsChecked == true;
         s.PausePlaybackOnFullscreen = FullscreenPauseCheck.IsChecked == true;
+        s.ConfirmBeforeDelete = ConfirmDeleteCheck.IsChecked == true;
         // Theme: apply the chosen mode only when the user explicitly clicks Save.
         s.ThemeMode = (WidgetThemeMode)Math.Clamp(GlobalThemeCombo.SelectedIndex, 0, 2);
         s.ThemeModeSet = true;
@@ -3169,7 +3630,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         private int _pixelHeight;
         public RemoteSourceConfig Source { get; }
         public RemoteImageEntry Entry { get; }
+        public bool IsFolder { get; }
         public bool ThumbRequested { get; set; }
+
+        public Visibility FolderVisibility => IsFolder ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility ImageVisibility => IsFolder ? Visibility.Collapsed : Visibility.Visible;
 
         public bool IsSelected
         {
@@ -3188,7 +3653,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             }
         }
 
-        public Visibility PlaceholderVisibility => _thumbnail == null ? Visibility.Visible : Visibility.Collapsed;
+        public Visibility PlaceholderVisibility => !IsFolder && _thumbnail == null ? Visibility.Visible : Visibility.Collapsed;
 
         public string DisplayName => Entry.FileName;
         public string SourceLabel => Source.Kind == SourceKind.RemoteWebDav ? "WebDAV" : "SMB";
@@ -3211,6 +3676,14 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         {
             Source = src;
             Entry = entry;
+            IsFolder = false;
+        }
+
+        public LanImageViewModel(RemoteSourceConfig src, RemoteDirectoryItem dir)
+        {
+            Source = src;
+            IsFolder = true;
+            Entry = new RemoteImageEntry(src.Id, dir.FullPath, dir.Name, 0, true, null);
         }
         public event PropertyChangedEventHandler? PropertyChanged;
     }
@@ -3374,8 +3847,10 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     {
         _lanGridCts?.Cancel();
         _activeLanSource = null;
+        _lanFolderItems.Clear();
         _lanImages.Clear();
         RebuildLanGridRows();
+        UpdateLanPathBar(null);
         bool prevSuppress = _suppressLanSourceSelection;
         _suppressLanSourceSelection = true;
         try
@@ -3757,24 +4232,34 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         _activeLanSource = cfg;
         _lanLoadedThumbs = 0;
         LanErrorOverlay.Visibility = Visibility.Collapsed;
+        UpdateLanPathBar(cfg);
+
+        // Fetch immediate subdirectories in the background so folder cards appear at the top of the grid
+        var subdirsTask = FetchRemoteSubdirectoriesSafeAsync(cfg, cts.Token);
 
         if (!forceRefresh && _remoteService.TryGetCachedList(cfg, out var cachedEntries, out var fetchedAtUtc))
         {
+            var subdirs = await subdirsTask;
+            if (cts.IsCancellationRequested) return;
             LanCancelScanBtn.Visibility = Visibility.Collapsed;
             LanSkeletonOverlay.Visibility = Visibility.Collapsed;
+            _lanFolderItems.Clear();
+            foreach (var dir in subdirs)
+                _lanFolderItems.Add(new LanImageViewModel(cfg, dir));
             _lanImages.Clear();
             foreach (var entry in cachedEntries)
                 _lanImages.Add(new LanImageViewModel(cfg, entry));
             RebuildLanGridRows();
 
             long cachedBytes = cachedEntries.Sum(e => e.FileSize);
-            if (cachedEntries.Count == 0)
+            if (cachedEntries.Count == 0 && subdirs.Count == 0)
             {
                 LanErrorTitle.Text = "当前目录暂无图片";
                 LanErrorDetail.Text = "若图片在子目录中，请开启「穿透子文件夹」后点击重试";
                 LanErrorOverlay.Visibility = Visibility.Visible;
             }
-            LanStatusText.Text = $"已秒开缓存（{fetchedAtUtc.ToLocalTime():HH:mm:ss}）：共 {cachedEntries.Count} 张（{cachedBytes / (1024.0 * 1024.0):F1} MB），可点击「刷新/清缓存」同步最新文件";
+            string dirSuffix = subdirs.Count > 0 ? $" · {subdirs.Count} 个文件夹" : string.Empty;
+            LanStatusText.Text = $"已秒开缓存（{fetchedAtUtc.ToLocalTime():HH:mm:ss}）：共 {cachedEntries.Count} 张{dirSuffix}（{cachedBytes / (1024.0 * 1024.0):F1} MB），可点击「刷新/清缓存」同步最新文件";
             return;
         }
 
@@ -3782,8 +4267,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         LanRefreshBtn.IsEnabled = false;
         LanSkeletonOverlay.Visibility = Visibility.Visible;
         LanStatusText.Text = $"正在后台广度优先扫描「{cfg.Name}」（已扫描 0 个文件夹 · 已发现 0 张）...";
+        _lanFolderItems.Clear();
         _lanImages.Clear();
         RebuildLanGridRows();
+
+        var loadedSubdirs = await subdirsTask;
+        if (cts.IsCancellationRequested) return;
+        if (loadedSubdirs.Count > 0)
+        {
+            foreach (var dir in loadedSubdirs)
+                _lanFolderItems.Add(new LanImageViewModel(cfg, dir));
+            LanSkeletonOverlay.Visibility = Visibility.Collapsed;
+            RebuildLanGridRows();
+        }
 
         long runningBytes = 0;
         var progress = new Progress<RemoteScanProgress>(p =>
@@ -3834,16 +4330,19 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
                 vm.Refresh();
             }
 
-            if (entries.Count == 0)
+            if (entries.Count == 0 && _lanFolderItems.Count == 0)
             {
                 LanErrorTitle.Text = "当前目录暂无图片";
                 LanErrorDetail.Text = "若图片在子目录中，请开启「穿透子文件夹」或点击重试";
                 LanErrorOverlay.Visibility = Visibility.Visible;
             }
 
+            string folderCountSuffix = _lanFolderItems.Count > 0 ? $" · {_lanFolderItems.Count} 个文件夹" : string.Empty;
             LanStatusText.Text = entries.Count > 0
-                ? $"扫描完成：共 {entries.Count} 张图片（{totalBytes / (1024.0 * 1024.0):F1} MB），可视区域缩略图按需懒加载中"
-                : $"「{cfg.Name}」当前目录下暂无图片（若图片在子目录中，请展开子目录或勾选「穿透子文件夹」）";
+                ? $"扫描完成：共 {entries.Count} 张图片{folderCountSuffix}（{totalBytes / (1024.0 * 1024.0):F1} MB），可视区域缩略图按需懒加载中"
+                : _lanFolderItems.Count > 0
+                    ? $"共 {_lanFolderItems.Count} 个子文件夹（双击文件夹进入）"
+                    : $"「{cfg.Name}」当前目录下暂无图片（若图片在子目录中，请展开子目录或勾选「穿透子文件夹」）";
         }
         catch (OperationCanceledException)
         {
@@ -3896,13 +4395,181 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     {
         _lanGridRows.Clear();
         int cols = Math.Max(1, _lanGridColumns);
-        for (int i = 0; i < _lanImages.Count; i += cols)
+        var combined = new List<LanImageViewModel>(_lanFolderItems.Count + _lanImages.Count);
+        combined.AddRange(_lanFolderItems);
+        combined.AddRange(_lanImages);
+        for (int i = 0; i < combined.Count; i += cols)
         {
-            int count = Math.Min(cols, _lanImages.Count - i);
+            int count = Math.Min(cols, combined.Count - i);
             var row = new List<LanImageViewModel>(count);
             for (int j = 0; j < count; j++)
-                row.Add(_lanImages[i + j]);
+                row.Add(combined[i + j]);
             _lanGridRows.Add(row);
+        }
+    }
+
+    private async Task<List<RemoteDirectoryItem>> FetchRemoteSubdirectoriesSafeAsync(RemoteSourceConfig cfg, CancellationToken ct)
+    {
+        try
+        {
+            var dirs = await _remoteService.BrowseDirectoriesAsync(cfg.Kind, cfg.Address, cfg.Username, cfg.Password, ct);
+            return dirs.OrderBy(d => d.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        catch
+        {
+            return new List<RemoteDirectoryItem>();
+        }
+    }
+
+    private string? GetRemoteParentDirectoryPath(RemoteSourceConfig cfg)
+    {
+        string addr = NormalizeRemotePath(cfg.Address, cfg.Kind);
+        if (string.IsNullOrWhiteSpace(addr)) return null;
+
+        if (cfg.Kind == SourceKind.RemoteSmb)
+        {
+            string withoutPrefix = addr.StartsWith(@"\\", StringComparison.Ordinal) ? addr[2..] : addr;
+            int lastSlash = withoutPrefix.LastIndexOf('\\');
+            if (lastSlash <= 0) return null; // Already at \\host
+            return @"\\" + withoutPrefix[..lastSlash];
+        }
+
+        if (Uri.TryCreate(addr, UriKind.Absolute, out var uri))
+        {
+            string absPath = uri.AbsolutePath.TrimEnd('/');
+            if (string.IsNullOrEmpty(absPath)) return null; // Already at http://host:port
+            int lastSlash = absPath.LastIndexOf('/');
+            string parentPath = lastSlash > 0 ? absPath[..lastSlash] : string.Empty;
+            return $"{uri.Scheme}://{uri.Authority}{parentPath}";
+        }
+        return null;
+    }
+
+    private void UpdateLanPathBar(RemoteSourceConfig? cfg)
+    {
+        if (LanPathBar == null) return;
+        if (cfg == null || string.IsNullOrWhiteSpace(cfg.Address))
+        {
+            LanPathBar.Visibility = Visibility.Collapsed;
+            LanBreadcrumbItems.ItemsSource = null;
+            return;
+        }
+
+        LanPathBar.Visibility = Visibility.Visible;
+        string? parent = GetRemoteParentDirectoryPath(cfg);
+        LanUpDirBtn.IsEnabled = parent != null;
+        LanDeleteCurrentDirBtn.IsEnabled = parent != null;
+
+        var segments = new List<BreadcrumbSegment>();
+        string addr = NormalizeRemotePath(cfg.Address, cfg.Kind);
+
+        if (cfg.Kind == SourceKind.RemoteSmb)
+        {
+            string withoutPrefix = addr.StartsWith(@"\\", StringComparison.Ordinal) ? addr[2..] : addr;
+            var parts = withoutPrefix.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            string accum = @"\\";
+            for (int i = 0; i < parts.Length; i++)
+            {
+                accum = i == 0 ? @"\\" + parts[0] : accum + "\\" + parts[i];
+                segments.Add(new BreadcrumbSegment(i == 0 ? @"\\" + parts[0] : parts[i], accum, i == 0));
+            }
+        }
+        else if (Uri.TryCreate(addr, UriKind.Absolute, out var uri))
+        {
+            string root = $"{uri.Scheme}://{uri.Authority}";
+            segments.Add(new BreadcrumbSegment(root, root, true));
+            var parts = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            string accum = root;
+            foreach (var p in parts)
+            {
+                accum += "/" + p;
+                segments.Add(new BreadcrumbSegment(Uri.UnescapeDataString(p), accum, false));
+            }
+        }
+
+        LanBreadcrumbItems.ItemsSource = segments;
+    }
+
+    private async Task NavigateToLanDirectoryAsync(string targetPathOrUrl)
+    {
+        if (_activeLanSource == null || string.IsNullOrWhiteSpace(targetPathOrUrl)) return;
+        var nextCfg = new RemoteSourceConfig
+        {
+            Id = _activeLanSource.Id,
+            Name = Path.GetFileName(targetPathOrUrl.TrimEnd('\\', '/')) is { Length: > 0 } n ? Uri.UnescapeDataString(n) : _activeLanSource.Name,
+            Kind = _activeLanSource.Kind,
+            Address = targetPathOrUrl,
+            Username = _activeLanSource.Username,
+            Password = _activeLanSource.Password,
+            IncludeSubfolders = LanIncludeSubfoldersCheck.IsChecked == true
+        };
+
+        var matchedServer = _manager.Settings.RemoteServers.FirstOrDefault(srv =>
+            IsRemotePathUnderPrefix(targetPathOrUrl, srv.Address, srv.Kind));
+        if (matchedServer != null)
+        {
+            _ = ExpandAndSelectLanTreePathAsync(matchedServer, targetPathOrUrl);
+        }
+
+        await LoadRemoteGridForSourceAsync(nextCfg, null);
+    }
+
+    private async void LanUpDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeLanSource == null) return;
+        string? parent = GetRemoteParentDirectoryPath(_activeLanSource);
+        if (parent != null)
+            await NavigateToLanDirectoryAsync(parent);
+    }
+
+    private async void LanBreadcrumbBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.Tag is string path)
+            await NavigateToLanDirectoryAsync(path);
+    }
+
+    private async void LanDeleteCurrentDirBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeLanSource == null) return;
+        await DeleteRemoteDirectoryWithConfirmAsync(_activeLanSource, _activeLanSource.Address, isCurrentDir: true);
+    }
+
+    private async Task DeleteRemoteDirectoryWithConfirmAsync(RemoteSourceConfig cfg, string dirPathOrUrl, bool isCurrentDir = false)
+    {
+        string name = Path.GetFileName(dirPathOrUrl.TrimEnd('\\', '/'));
+        if (string.IsNullOrWhiteSpace(name)) name = dirPathOrUrl;
+        if (MessageBox.Show($"确定永久删除远程文件夹「{name}」及其中的所有文件吗？此操作不可撤销！", "删除远程文件夹",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            LanStatusText.Text = $"正在删除远程文件夹：{name}...";
+            bool ok = await _remoteService.DeleteRemoteDirectoryAsync(cfg, dirPathOrUrl);
+            if (!ok)
+            {
+                ShowToast($"远程文件夹不存在或无法删除：{name}", ToastKind.Warning);
+                return;
+            }
+
+            _remoteService.InvalidateListCache(cfg);
+            ShowToast($"已删除远程文件夹：{name}", ToastKind.Success);
+
+            if (isCurrentDir)
+            {
+                string? parent = GetRemoteParentDirectoryPath(cfg);
+                if (parent != null)
+                    await NavigateToLanDirectoryAsync(parent);
+            }
+            else
+            {
+                _lanFolderItems.RemoveAll(x => string.Equals(x.Entry.RemotePathOrUrl, dirPathOrUrl, StringComparison.OrdinalIgnoreCase));
+                RebuildLanGridRows();
+            }
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show($"删除远程文件夹失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
         }
     }
 
@@ -3951,7 +4618,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
 
     private async void LanImageCard_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is LanImageViewModel vm && !vm.ThumbRequested)
+        if (sender is FrameworkElement fe && fe.DataContext is LanImageViewModel vm && !vm.IsFolder && !vm.ThumbRequested)
         {
             vm.ThumbRequested = true;
             var token = _lanGridCts?.Token ?? CancellationToken.None;
@@ -3987,9 +4654,24 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
     }
 
-    private void LanImageCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    private async void LanImageCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not LanImageViewModel vm) return;
+
+        if (vm.IsFolder)
+        {
+            if (e.ClickCount == 2)
+            {
+                e.Handled = true;
+                await NavigateToLanDirectoryAsync(vm.Entry.RemotePathOrUrl);
+                return;
+            }
+            foreach (var it in _lanFolderItems) it.IsSelected = it == vm;
+            foreach (var it in _lanImages) it.IsSelected = false;
+            UpdateLanSelectionCount();
+            e.Handled = true;
+            return;
+        }
 
         if (e.ClickCount == 2)
         {
@@ -3999,12 +4681,37 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
 
         bool ctrl = (Keyboard.Modifiers & ModifierKeys.Control) != 0;
-        if (!ctrl)
+        bool shift = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+
+        if (shift)
+        {
+            int targetIdx = _lanImages.IndexOf(vm);
+            var anchor = _lanSelectionAnchor ?? _lanImages.FirstOrDefault(x => x.IsSelected);
+            int anchorIdx = anchor != null ? _lanImages.IndexOf(anchor) : -1;
+            if (anchorIdx < 0) anchorIdx = targetIdx;
+            if (!ctrl)
+            {
+                foreach (var it in _lanImages) it.IsSelected = false;
+            }
+            int from = Math.Min(anchorIdx, targetIdx);
+            int to = Math.Max(anchorIdx, targetIdx);
+            for (int i = from; i <= to && i < _lanImages.Count; i++)
+                _lanImages[i].IsSelected = true;
+            if (_lanSelectionAnchor == null) _lanSelectionAnchor = vm;
+        }
+        else if (ctrl)
+        {
+            vm.IsSelected = !vm.IsSelected;
+            _lanSelectionAnchor = vm;
+        }
+        else
         {
             foreach (var it in _lanImages)
                 if (it != vm) it.IsSelected = false;
+            vm.IsSelected = true;
+            _lanSelectionAnchor = vm;
         }
-        vm.IsSelected = ctrl ? !vm.IsSelected : true;
+
         UpdateLanSelectionCount();
         e.Handled = true;
     }
@@ -4012,6 +4719,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
     private void LanImageCard_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (sender is not FrameworkElement fe || fe.DataContext is not LanImageViewModel vm) return;
+        if (vm.IsFolder)
+        {
+            foreach (var it in _lanFolderItems) it.IsSelected = it == vm;
+            foreach (var it in _lanImages) it.IsSelected = false;
+            UpdateLanSelectionCount();
+            return;
+        }
         if (!vm.IsSelected)
         {
             foreach (var it in _lanImages) it.IsSelected = false;
@@ -4132,6 +4846,49 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         var menu = fe.ContextMenu;
         menu.Items.Clear();
 
+        if (vm.IsFolder)
+        {
+            var openDirMi = new MenuItem { Header = "📂 打开文件夹" };
+            openDirMi.Click += async (_, _) => await NavigateToLanDirectoryAsync(vm.Entry.RemotePathOrUrl);
+            menu.Items.Add(openDirMi);
+
+            var addSourceMi = new MenuItem { Header = "➕ 设为壁纸文件夹" };
+            addSourceMi.Click += (_, _) =>
+            {
+                var newCfg = new RemoteSourceConfig
+                {
+                    Name = vm.DisplayName,
+                    Kind = vm.Source.Kind,
+                    Address = vm.Entry.RemotePathOrUrl,
+                    Username = vm.Source.Username,
+                    Password = vm.Source.Password,
+                    IncludeSubfolders = LanIncludeSubfoldersCheck.IsChecked == true
+                };
+                string normNew = NormalizeRemotePath(newCfg.Address, newCfg.Kind);
+                if (_lanSources.Any(x => x.Config.Kind == newCfg.Kind &&
+                    string.Equals(NormalizeRemotePath(x.Config.Address, x.Config.Kind), normNew, StringComparison.OrdinalIgnoreCase)))
+                {
+                    ShowToast($"「{vm.DisplayName}」已在远程壁纸文件夹列表中", ToastKind.Info);
+                    return;
+                }
+                _manager.Settings.RemoteSources.Add(newCfg);
+                _manager.SaveSettings();
+                var addedVm = new LanSourceViewModel(newCfg);
+                _lanSources.Add(addedVm);
+                LanSourcePickerCombo.ItemsSource = null;
+                LanSourcePickerCombo.ItemsSource = _lanSources;
+                _manager.RefreshAllPlaylists();
+                ShowToast($"已添加远程壁纸文件夹：{vm.DisplayName}", ToastKind.Success);
+            };
+            menu.Items.Add(addSourceMi);
+
+            menu.Items.Add(new Separator());
+            var delDirMi = new MenuItem { Header = "🗑 删除远程文件夹" };
+            delDirMi.Click += async (_, _) => await DeleteRemoteDirectoryWithConfirmAsync(vm.Source, vm.Entry.RemotePathOrUrl);
+            menu.Items.Add(delDirMi);
+            return;
+        }
+
         var detailMi = new MenuItem { Header = "大图浏览" };
         detailMi.Click += (_, _) => OpenRemoteDetail(vm);
         menu.Items.Add(detailMi);
@@ -4162,9 +4919,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             menu.Items.Add(moveSmbMi);
         }
 
+        var selected = _lanImages.Where(x => x.IsSelected).ToList();
+        if (selected.Count == 0) selected.Add(vm);
         menu.Items.Add(new Separator());
-        var delRemoteMi = new MenuItem { Header = "删除远程文件" };
-        delRemoteMi.Click += async (_, _) => await DeleteRemoteSmbItemAsync(vm);
+        var delRemoteMi = new MenuItem { Header = selected.Count > 1 ? $"删除选中的 {selected.Count} 个远程文件" : "删除远程文件" };
+        delRemoteMi.Click += async (_, _) => await DeleteRemoteItemsAsync(selected);
         menu.Items.Add(delRemoteMi);
     }
 
@@ -4225,26 +4984,91 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         await Task.CompletedTask;
     }
 
-    private async Task DeleteRemoteSmbItemAsync(LanImageViewModel vm)
+    private Task DeleteRemoteSmbItemAsync(LanImageViewModel vm) => DeleteRemoteItemsAsync([vm]);
+
+    private async Task DeleteRemoteItemsAsync(List<LanImageViewModel> items)
     {
-        if (MessageBox.Show($"确定删除远程文件吗？\n{vm.Entry.RemotePathOrUrl}", "确认删除", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
+        if (items.Count == 0) return;
+        string detail = items.Count == 1
+            ? $"即将永久删除以下远程文件：\n{items[0].Entry.RemotePathOrUrl}"
+            : $"即将永久删除选中的 {items.Count} 个远程文件，例如：\n{items[0].Entry.RemotePathOrUrl}";
+        if (!await ShowDeleteConfirmAsync("确认删除远程文件", detail))
             return;
+
+        int added = 0;
+        foreach (var vm in items)
+        {
+            string key = $"{vm.Source.Id}|{vm.Entry.RemotePathOrUrl}";
+            if (_remoteQueuedKeys.Add(key))
+            {
+                _remoteDeleteQueue.Enqueue(vm);
+                added++;
+            }
+        }
+        if (added == 0) return;
+
+        _remoteDeleteTotal += added;
+        LanDeleteProgressBar.Maximum = Math.Max(1, _remoteDeleteTotal);
+        LanDeleteProgressBar.Visibility = Visibility.Visible;
+        if (_remoteDeleteRunning)
+        {
+            LanStatusText.Text = $"已追加 {added} 个，正在删除远程 ({_remoteDeleteDone + _remoteDeleteFail}/{_remoteDeleteTotal})...";
+            return;
+        }
+
+        _remoteDeleteRunning = true;
         try
         {
-            bool ok = await _remoteService.DeleteRemoteFileAsync(vm.Source, vm.Entry.RemotePathOrUrl);
-            if (!ok)
+            while (_remoteDeleteQueue.Count > 0)
             {
-                LanStatusText.Text = $"删除失败：找不到远程文件或无权限（{vm.Entry.FileName}）";
-                return;
+                var vm = _remoteDeleteQueue.Dequeue();
+                string key = $"{vm.Source.Id}|{vm.Entry.RemotePathOrUrl}";
+                int currentIdx = _remoteDeleteDone + _remoteDeleteFail + 1;
+                LanStatusText.Text = $"正在删除远程 ({currentIdx}/{_remoteDeleteTotal})：{vm.Entry.RemotePathOrUrl}";
+                try
+                {
+                    bool ok = await _remoteService.DeleteRemoteFileAsync(vm.Source, vm.Entry.RemotePathOrUrl);
+                    if (ok)
+                    {
+                        _remoteService.RemoveFromListCache(vm.Source, vm.Entry.RemotePathOrUrl);
+                        _lanImages.Remove(vm);
+                        if (_lanSelectionAnchor == vm) _lanSelectionAnchor = null;
+                        _remoteDeleteDone++;
+                    }
+                    else
+                    {
+                        _remoteDeleteFail++;
+                    }
+                }
+                catch
+                {
+                    _remoteDeleteFail++;
+                }
+                _remoteQueuedKeys.Remove(key);
+                LanDeleteProgressBar.Maximum = Math.Max(1, _remoteDeleteTotal);
+                LanDeleteProgressBar.Value = _remoteDeleteDone + _remoteDeleteFail;
             }
-            _lanImages.Remove(vm);
-            RebuildLanGridRows();
-            LanStatusText.Text = $"已删除远程文件：{vm.Entry.FileName}";
+
+            if (_remoteDeleteDone > 0)
+            {
+                RebuildLanGridRows();
+                UpdateLanSelectionCount();
+            }
+
+            string msg = _remoteDeleteFail == 0
+                ? $"已删除 {_remoteDeleteDone} 个远程文件"
+                : $"已删除 {_remoteDeleteDone} 个远程文件，{_remoteDeleteFail} 个失败（可能无权限或文件不存在）";
+            LanStatusText.Text = msg;
+            ShowToast(msg);
         }
-        catch (Exception ex)
+        finally
         {
-            LanStatusText.Text = $"删除失败：{ex.Message}";
-            MessageBox.Show($"删除远程文件失败：{ex.Message}", "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+            LanDeleteProgressBar.Visibility = Visibility.Collapsed;
+            LanDeleteProgressBar.Value = 0;
+            _remoteDeleteTotal = 0;
+            _remoteDeleteDone = 0;
+            _remoteDeleteFail = 0;
+            _remoteDeleteRunning = false;
         }
     }
 

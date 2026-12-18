@@ -110,25 +110,32 @@
                     Width="0"
                     Background="#2860CDFF"/>
 
-            <!-- Top-left: folder type followed by path (plain text, no badge) -->
-            <StackPanel x:Name="TempSourceIndicator" Orientation="Horizontal"
-                        HorizontalAlignment="Left" VerticalAlignment="Top"
-                        MaxWidth="250" Margin="6,0,0,0"
-                        Visibility="Collapsed" IsHitTestVisible="False">
-                <TextBlock x:Name="FolderTypeText" FontSize="9" FontWeight="SemiBold"
-                           Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
-                <TextBlock x:Name="FolderPathRun" Margin="5,0,0,0" FontSize="9"
-                           Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
-            </StackPanel>
-            <!-- Top-right: preset name (or 临时) -->
-            <TextBlock x:Name="PresetNameRun" HorizontalAlignment="Right" VerticalAlignment="Top"
-                       Margin="0,0,6,0" FontSize="9" FontWeight="SemiBold"
-                       Foreground="{DynamicResource TextFillColorPrimaryBrush}" Visibility="Collapsed"
-                       IsHitTestVisible="False"/>
-            <TextBlock x:Name="PreloadQueueBadge"
-                       HorizontalAlignment="Right" VerticalAlignment="Top"
-                       Margin="0,0,86,0" FontSize="9" FontWeight="SemiBold"
-                       Foreground="{DynamicResource AccentFillColorDefaultBrush}" Visibility="Collapsed" IsHitTestVisible="False"/>
+            <!-- Top row: source type + parent path on the left, preload badge + preset name on the right -->
+            <Grid Margin="6,0,6,0" VerticalAlignment="Top" IsHitTestVisible="False">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid x:Name="TempSourceIndicator" Grid.Column="0"
+                      VerticalAlignment="Center" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="FolderTypeText" Grid.Column="0" FontSize="9" FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}"/>
+                    <TextBlock x:Name="FolderPathRun" Grid.Column="1" Margin="5,0,0,0" FontSize="9"
+                               SizeChanged="FolderPathRun_SizeChanged"
+                               Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0">
+                    <TextBlock x:Name="PreloadQueueBadge"
+                               Margin="0,0,5,0" FontSize="9" FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentFillColorDefaultBrush}" Visibility="Collapsed"/>
+                    <TextBlock x:Name="PresetNameRun" FontSize="9" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextFillColorPrimaryBrush}" Visibility="Collapsed"/>
+                </StackPanel>
+            </Grid>
 
             <!-- Remote loading line overlaid at the bottom of the background progress -->
             <Border x:Name="LoadingProgressBar"

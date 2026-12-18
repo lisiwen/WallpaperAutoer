@@ -42,8 +42,10 @@ public sealed class MonitorManager : IDisposable
     private readonly FullscreenAndPowerService _fullscreenAndPower = new();
     private readonly HashSet<string> _autoPausedByFullscreen = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte[]> _remotePreloadCache = new();
-    private readonly ConcurrentDictionary<string, byte> _remotePreloadingKeys = new();
+    private readonly ConcurrentDictionary<string, Task<byte[]?>> _remotePreloadTasks = new();
     private readonly ConcurrentQueue<string> _remotePreloadLru = new();
+    private readonly SemaphoreSlim _remotePreloadGate = new(1, 1);
+    private int _foregroundRemoteFetchCount;
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _remoteFetchCts = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, int> _remoteFailStreak = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dispatcher _dispatcher;
@@ -202,20 +204,24 @@ public sealed class MonitorManager : IDisposable
                                 {
                                     bytes = preloaded;
                                 }
+                                else if (_remotePreloadTasks.TryGetValue(cacheKey, out var inFlightTask))
+                                {
+                                    widget.SetBuffering(true, $"正在等待预加载：{e.TargetItem.FileName}", 0.5);
+                                    SetRemoteLoadStatus($"正在加载远程壁纸：{e.TargetItem.FileName}");
+                                    var inFlightBytes = await inFlightTask.WaitAsync(cts.Token);
+                                    if (inFlightBytes is { Length: > 0 })
+                                    {
+                                        _remotePreloadCache.TryRemove(cacheKey, out byte[]? _);
+                                        bytes = inFlightBytes;
+                                    }
+                                    else
+                                    {
+                                        bytes = await FetchForegroundRemoteBytesAsync(remoteSrc, e.TargetItem, display.DeviceName, widget, cts, () => Volatile.Read(ref fetchCompleted) != 0);
+                                    }
+                                }
                                 else
                                 {
-                                    widget.SetBuffering(true, $"正在加载远程壁纸：{e.TargetItem.FileName}", 0.04);
-                                    SetRemoteLoadStatus($"正在加载远程壁纸：{e.TargetItem.FileName}");
-                                    AppLogger.Info("Transition", $"{display.DeviceName} fetching remote {e.TargetItem.FileName}");
-                                    var dlProgress = new Progress<double>(ratio =>
-                                    {
-                                        if (Volatile.Read(ref fetchCompleted) != 0 || cts.IsCancellationRequested)
-                                            return;
-                                        if (_remoteFetchCts.TryGetValue(display.DeviceName, out var active) && active == cts)
-                                            widget.SetBuffering(true, $"正在加载远程壁纸：{e.TargetItem.FileName} ({Math.Round(ratio * 100)}%)", ratio);
-                                    });
-                                    bytes = await _remoteService.FetchBytesAsync(remoteSrc, e.TargetItem.FilePath, cts.Token, dlProgress);
-                                    AppLogger.Info("Transition", $"{display.DeviceName} fetched {bytes.Length} bytes for {e.TargetItem.FileName}");
+                                    bytes = await FetchForegroundRemoteBytesAsync(remoteSrc, e.TargetItem, display.DeviceName, widget, cts, () => Volatile.Read(ref fetchCompleted) != 0);
                                 }
 
                                 Interlocked.Exchange(ref fetchCompleted, 1);
@@ -1095,7 +1101,11 @@ public sealed class MonitorManager : IDisposable
 
     private void PreloadNextRemoteItemIfNeeded(MonitorUnit unit)
     {
-        // Look further ahead and preload up to RemotePrefetchDepth upcoming remote images.
+        if (Volatile.Read(ref _foregroundRemoteFetchCount) > 0)
+            return;
+
+        // Look ahead and enqueue upcoming remote images sequentially (one download at a time,
+        // starting with the very next wallpaper) so we never saturate NAS/WebDAV bandwidth.
         var upcoming = unit.Session.PeekUpcomingItems(RemotePrefetchDepth + 2);
         foreach (var item in upcoming)
         {
@@ -1106,14 +1116,20 @@ public sealed class MonitorManager : IDisposable
             if (remoteSrc == null) continue;
 
             string key = $"{remoteSrc.Id}|{item.FilePath}";
-            if (_remotePreloadCache.ContainsKey(key) || !_remotePreloadingKeys.TryAdd(key, 1))
+            if (_remotePreloadCache.ContainsKey(key) || _remotePreloadTasks.ContainsKey(key))
                 continue;
 
-            _ = Task.Run(async () =>
+            var task = Task.Run<byte[]?>(async () =>
             {
+                await _remotePreloadGate.WaitAsync().ConfigureAwait(false);
                 try
                 {
-                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                    if (_remotePreloadCache.TryGetValue(key, out var already))
+                        return already;
+                    if (Volatile.Read(ref _foregroundRemoteFetchCount) > 0)
+                        return null;
+
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(45));
                     byte[] bytes = await _remoteService.FetchBytesAsync(remoteSrc, item.FilePath, cts.Token).ConfigureAwait(false);
                     if (bytes.Length > 0 && _remotePreloadCache.TryAdd(key, bytes))
                     {
@@ -1121,21 +1137,55 @@ public sealed class MonitorManager : IDisposable
                         while (_remotePreloadCache.Count > RemotePrefetchCacheMax && _remotePreloadLru.TryDequeue(out var oldKey))
                             _remotePreloadCache.TryRemove(oldKey, out _);
                         AppLogger.Info("PreloadDiag", $"CACHED ok len={bytes.Length} key={key} cacheTotal={_remotePreloadCache.Count}");
+                        return bytes;
                     }
-                    else
-                    {
-                        AppLogger.Info("PreloadDiag", $"CACHED skip (empty or dup) len={bytes.Length} key={key}");
-                    }
+                    AppLogger.Info("PreloadDiag", $"CACHED skip (empty or dup) len={bytes.Length} key={key}");
+                    return bytes.Length > 0 ? bytes : null;
                 }
                 catch (Exception ex)
                 {
                     AppLogger.Info("PreloadDiag", $"FETCH FAIL key={key} err={ex.GetType().Name}:{ex.Message}");
+                    return null;
                 }
                 finally
                 {
-                    _remotePreloadingKeys.TryRemove(key, out _);
+                    _remotePreloadTasks.TryRemove(key, out _);
+                    _remotePreloadGate.Release();
                 }
             });
+
+            _remotePreloadTasks.TryAdd(key, task);
+        }
+    }
+
+    private async Task<byte[]> FetchForegroundRemoteBytesAsync(
+        RemoteSourceConfig remoteSrc,
+        WallpaperItem targetItem,
+        string deviceName,
+        FloatingWidgetWindow widget,
+        CancellationTokenSource cts,
+        Func<bool> isCompleted)
+    {
+        Interlocked.Increment(ref _foregroundRemoteFetchCount);
+        try
+        {
+            widget.SetBuffering(true, $"正在加载远程壁纸：{targetItem.FileName}", 0.04);
+            SetRemoteLoadStatus($"正在加载远程壁纸：{targetItem.FileName}");
+            AppLogger.Info("Transition", $"{deviceName} fetching remote {targetItem.FileName}");
+            var dlProgress = new Progress<double>(ratio =>
+            {
+                if (isCompleted() || cts.IsCancellationRequested)
+                    return;
+                if (_remoteFetchCts.TryGetValue(deviceName, out var active) && active == cts)
+                    widget.SetBuffering(true, $"正在加载远程壁纸：{targetItem.FileName} ({Math.Round(ratio * 100)}%)", ratio);
+            });
+            byte[] bytes = await _remoteService.FetchBytesAsync(remoteSrc, targetItem.FilePath, cts.Token, dlProgress);
+            AppLogger.Info("Transition", $"{deviceName} fetched {bytes.Length} bytes for {targetItem.FileName}");
+            return bytes;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _foregroundRemoteFetchCount);
         }
     }
 
@@ -1163,7 +1213,7 @@ public sealed class MonitorManager : IDisposable
             var first = upcoming[0];
             var firstSrc = Settings.RemoteSources.FirstOrDefault(s => s.Id == first.ContentHash);
             AppLogger.Info("PreloadDiag",
-                $"ready={ready}/{upcoming.Count} cacheTotal={_remotePreloadCache.Count} preloading={_remotePreloadingKeys.Count} " +
+                $"ready={ready}/{upcoming.Count} cacheTotal={_remotePreloadCache.Count} preloading={_remotePreloadTasks.Count} " +
                 $"firstSrc={(firstSrc == null ? "NULL" : firstSrc.Id)} hash={first.ContentHash} path={first.FilePath}");
         }
         return (ready, upcoming.Count);
@@ -1255,7 +1305,7 @@ public sealed class MonitorManager : IDisposable
             _lastEnvCheckUtc = nowUtc;
             (_cachedGlobalFs, _cachedFsMonitors) = _fullscreenAndPower.DetectFullscreen(_units.Values.Select(u => u.Display));
             int targetFps = FullscreenAndPowerService.GetTargetRenderFps(Settings.PerformanceMode);
-            _cachedIntervalMs = Math.Clamp(1000 / Math.Max(1, targetFps), 16, 100);
+            _cachedIntervalMs = targetFps <= 0 ? 0 : Math.Clamp(1000 / targetFps, 4, 100);
             _cachedPowerSavePause = FullscreenAndPowerService.IsLowBattery() ||
                                     (Settings.PerformanceMode == PerformanceMode.PowerSaver && FullscreenAndPowerService.IsOnBattery());
         }

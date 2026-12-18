@@ -157,8 +157,8 @@ public sealed class D2DWallpaperRenderer : IDisposable
 
     public void SetFrameIntervalMs(int ms)
     {
-        _frameIntervalMs = Math.Clamp(ms, 4, 100);
-        _animTimer.Interval = TimeSpan.FromMilliseconds(Math.Clamp(ms, 8, 100));
+        _frameIntervalMs = ms <= 0 ? 0 : Math.Clamp(ms, 4, 100);
+        _animTimer.Interval = TimeSpan.FromMilliseconds(ms <= 0 ? 8 : Math.Clamp(ms, 4, 100));
     }
 
     private void StartAnimLoop()
@@ -183,10 +183,11 @@ public sealed class D2DWallpaperRenderer : IDisposable
 
     private void OnCompositionRendering(object? sender, EventArgs e)
     {
-        if (_frameIntervalMs > 20)
+        if (_frameIntervalMs > 0)
         {
-            long now = Environment.TickCount64;
-            if (now - _lastRenderTicks < _frameIntervalMs) return;
+            long now = Stopwatch.GetTimestamp();
+            if (_lastRenderTicks != 0 && Stopwatch.GetElapsedTime(_lastRenderTicks, now).TotalMilliseconds < _frameIntervalMs - 1.5)
+                return;
             _lastRenderTicks = now;
         }
         RenderAnimationTick();

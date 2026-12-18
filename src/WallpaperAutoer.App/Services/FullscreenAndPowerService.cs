@@ -110,7 +110,7 @@ public sealed class FullscreenAndPowerService
         {
             PerformanceMode.PowerSaver => onBattery ? 15 : 24,
             PerformanceMode.Balanced => onBattery ? 30 : 60,
-            PerformanceMode.HighRefresh => 60,
+            PerformanceMode.HighRefresh => 0, // 0 = native monitor refresh rate (VSync unthrottled)
             _ => 60
         };
     }

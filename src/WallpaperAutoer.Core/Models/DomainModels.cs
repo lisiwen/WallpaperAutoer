@@ -294,6 +294,7 @@ public sealed class AppSettings
     public bool LaunchAtStartup { get; set; }
     public bool AutoHideWidgetOnFullscreen { get; set; } = true;
     public bool PausePlaybackOnFullscreen { get; set; } = true;
+    public bool ConfirmBeforeDelete { get; set; } = true;
     public PerformanceMode PerformanceMode { get; set; } = PerformanceMode.Balanced;
     public int WidgetIdleHideSeconds { get; set; } = 4;
     public int EdgeHotZonePixels { get; set; } = 6;

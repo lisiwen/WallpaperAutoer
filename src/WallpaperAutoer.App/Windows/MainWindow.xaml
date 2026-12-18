@@ -440,6 +440,7 @@
                 <Grid Grid.Column="2">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
@@ -476,16 +477,20 @@
                                    Placement="Bottom" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
                                 <Border Background="{DynamicResource ControlSolidFillColorDefaultBrush}"
                                         BorderBrush="{DynamicResource CardStrokeColorDefaultBrush}" BorderThickness="1"
-                                        CornerRadius="10" Padding="10" Margin="6,4,6,6" Width="270" MaxHeight="440">
+                                        CornerRadius="10" Padding="10" Margin="6,4,6,6" Width="310" MaxHeight="440">
                                     <Border.Effect>
                                         <DropShadowEffect BlurRadius="18" ShadowDepth="3" Opacity="0.45" Color="Black"/>
                                     </Border.Effect>
                                     <DockPanel>
                                         <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
-                                            <DockPanel Margin="2,0,0,8">
-                                                <TextBlock Text="文件夹管理" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
-                                                <ui:Button DockPanel.Dock="Right" Content="扫描" Padding="8,3" FontSize="11.5" Click="RescanBtn_Click" ToolTip="重新扫描全部文件夹"/>
-                                            </DockPanel>
+                                            <Grid Margin="2,0,0,8">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="文件夹管理" FontWeight="SemiBold" FontSize="13.5" VerticalAlignment="Center"/>
+                                                <ui:Button Grid.Column="1" Content="扫描" Padding="8,3" FontSize="11.5" Click="RescanBtn_Click" ToolTip="重新扫描全部文件夹"/>
+                                            </Grid>
                                             <ui:Button Content="+ 添加文件夹" Appearance="Primary" HorizontalAlignment="Stretch" Padding="8,5" Click="AddFolderBtn_Click"/>
                                             <CheckBox x:Name="LocalIncludeSubfoldersCheck" Content="穿透子文件夹（含下级）" IsChecked="True" FontSize="11.5" Margin="0,8,0,0"
                                                       Checked="LocalIncludeSubfoldersCheck_Changed" Unchecked="LocalIncludeSubfoldersCheck_Changed"
@@ -493,20 +498,23 @@
                                         </StackPanel>
                                         <ListBox x:Name="LeftFoldersList"
                                                  Background="Transparent" BorderThickness="0"
+                                                 HorizontalContentAlignment="Stretch"
                                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                                  SelectionChanged="LeftFoldersList_SelectionChanged">
                                             <ListBox.ItemTemplate>
                                                 <DataTemplate>
-                                                    <Grid Margin="2,3">
+                                                    <Grid Margin="2,3" HorizontalAlignment="Stretch">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="*"/>
                                                             <ColumnDefinition Width="Auto"/>
                                                         </Grid.ColumnDefinitions>
-                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,6,0">
                                                             <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis"/>
                                                             <TextBlock Text="{Binding SubText}" FontSize="10.5" Foreground="{DynamicResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
                                                         </StackPanel>
-                                                        <Button Grid.Column="2" Content="✕" Width="20" Height="20" FontSize="10"
+                                                        <Button Grid.Column="1" Content="✕" Width="22" Height="22" FontSize="10"
+                                                                Padding="0" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                                                VerticalAlignment="Center"
                                                                 Background="Transparent" BorderThickness="0" Opacity="0.65"
                                                                 Visibility="{Binding RemoveVisibility}"
                                                                 Tag="{Binding FolderId}" Click="RemoveSingleFolderBtn_Click"
@@ -614,8 +622,51 @@
                         </Grid>
                     </Border>
 
+                    <!-- Local Path Breadcrumb Bar -->
+                    <Border x:Name="LocalPathBar" Grid.Row="1" Style="{StaticResource FluentCardStyle}" Padding="8,4" Margin="0,0,0,6" Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ui:Button x:Name="LocalUpDirBtn" Grid.Column="0" Padding="8,3" FontSize="11.5" Margin="0,0,8,0"
+                                       Click="LocalUpDirBtn_Click" ToolTip="返回上级目录">
+                                <StackPanel Orientation="Horizontal">
+                                    <ui:SymbolIcon Symbol="ArrowUp24" FontSize="13" Margin="0,0,4,0"/>
+                                    <TextBlock Text="上级" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </ui:Button>
+                            <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                                <ItemsControl x:Name="LocalBreadcrumbItems">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="›" Margin="3,0" Opacity="0.5" VerticalAlignment="Center" Visibility="{Binding SeparatorVisibility}"/>
+                                                <ui:Button Content="{Binding Label}" Tag="{Binding FullPath}"
+                                                           Appearance="Transparent" Padding="6,2" FontSize="11.5"
+                                                           Click="LocalBreadcrumbBtn_Click" ToolTip="{Binding FullPath}"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0">
+                                <ui:Button Content="打开位置" Padding="8,3" FontSize="11.5" Margin="0,0,4,0"
+                                           Click="LocalOpenCurrentDirBtn_Click" ToolTip="在资源管理器中打开当前目录"/>
+                                <ui:Button x:Name="LocalDeleteCurrentDirBtn" Content="删除目录" Appearance="Danger" Padding="8,3" FontSize="11.5"
+                                           Click="LocalDeleteCurrentDirBtn_Click" ToolTip="将当前子文件夹移至回收站"/>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+
                     <!-- 3 Browse Views -->
-                    <Grid Grid.Row="1">
+                    <Grid Grid.Row="2">
                         <!-- View 1: Virtualized Thumbnail Grid -->
                         <Grid x:Name="GridViewHost"
                               Background="Transparent"
@@ -698,15 +749,24 @@
                                                                 <RowDefinition Height="*"/>
                                                                 <RowDefinition Height="Auto"/>
                                                             </Grid.RowDefinitions>
-                                                            <!-- Cover -->
-                                                            <Border Grid.Row="0" CornerRadius="10,10,0,0" ClipToBounds="True">
+                                                            <!-- Cover (Image or Folder) -->
+                                                            <Border Grid.Row="0" CornerRadius="10,10,0,0" ClipToBounds="True" Visibility="{Binding ImageVisibility}">
                                                                 <Image Source="{Binding Thumbnail}" Stretch="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=LocalImageStretch}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                            </Border>
+                                                            <Border Grid.Row="0" CornerRadius="10,10,0,0" ClipToBounds="True" Background="#16FFB900" Visibility="{Binding FolderVisibility}">
+                                                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                                    <ui:SymbolIcon Symbol="Folder24" FontSize="48" Foreground="#FFE8A838"/>
+                                                                    <TextBlock Text="双击打开" FontSize="10.5" Opacity="0.6" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                                                </StackPanel>
                                                             </Border>
                                                             <!-- Top-left labels: solid pill badges -->
                                                             <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Top"
                                                                         HorizontalAlignment="Left" Margin="8,8,0,0" IsHitTestVisible="False">
-                                                                <Border CornerRadius="5" Padding="7,3" Background="#E6309E5B">
+                                                                <Border CornerRadius="5" Padding="7,3" Background="#E6309E5B" Visibility="{Binding ImageVisibility}">
                                                                     <TextBlock Text="静态" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                                                                </Border>
+                                                                <Border CornerRadius="5" Padding="7,3" Background="#E6D9822B" Visibility="{Binding FolderVisibility}">
+                                                                    <TextBlock Text="文件夹" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
                                                                 </Border>
                                                                 <Border CornerRadius="5" Padding="7,3" Background="#E62078D4" Margin="5,0,0,0">
                                                                     <TextBlock Text="{Binding SourceLabel}" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
@@ -715,6 +775,7 @@
                                                             <!-- Favorite heart -->
                                                             <TextBlock Grid.Row="0" Text="{Binding FavoriteStar}" Foreground="#FFFF5B5B" FontSize="17"
                                                                        HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,5,8,0"
+                                                                       Visibility="{Binding ImageVisibility}"
                                                                        IsHitTestVisible="False"/>
                                                             <!-- Info bar -->
                                                             <Border Grid.Row="1" Padding="8,6" CornerRadius="0,0,11,11"
@@ -723,11 +784,12 @@
                                                                 <StackPanel>
                                                                     <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                                                                FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}"/>
-                                                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0" Visibility="{Binding ImageVisibility}">
                                                                         <TextBlock Text="{Binding Item.ResolutionText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                         <TextBlock Text="  ·  " Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                         <TextBlock Text="{Binding SizeText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                     </StackPanel>
+                                                                    <TextBlock Text="本地文件夹" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10" Margin="0,2,0,0" Visibility="{Binding FolderVisibility}"/>
                                                                 </StackPanel>
                                                             </Border>
                                                         </Grid>
@@ -865,22 +927,26 @@
                     </Grid>
 
                     <!-- Compact Bottom Status + Batch Actions Bar -->
-                    <Border Grid.Row="2" Margin="0,6,0,0" CornerRadius="8"
+                    <Border Grid.Row="3" Margin="0,6,0,0" CornerRadius="8"
                             Background="{DynamicResource SubtleFillColorSecondaryBrush}"
                             BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}"
                             BorderThickness="1" Padding="8,4">
-                        <DockPanel>
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                                <ui:Button Content="全选/取消" Padding="9,3" FontSize="11.5" Click="SelectAllImagesBtn_Click" Margin="0,0,6,0"/>
-                                <ui:Button Content="批量收藏" Padding="9,3" FontSize="11.5" Click="BatchFavBtn_Click" Margin="0,0,6,0"/>
-                                <ui:Button Content="重复图清理" Padding="9,3" FontSize="11.5" Click="DuplicateCleanupBtn_Click" Margin="0,0,6,0" ToolTip="检测并清理重复壁纸"/>
-                                <ui:Button Content="批量删除" Padding="9,3" FontSize="11.5" Appearance="Danger" Click="BatchDeleteBtn_Click"/>
-                            </StackPanel>
-                            <TextBlock x:Name="LibraryStatusText" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,0,16,0"/>
-                            <TextBlock x:Name="LibHoverInfo" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                                       FontSize="11.5" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                       Text="悬停图片查看详细信息"/>
-                        </DockPanel>
+                        <StackPanel>
+                            <DockPanel>
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <ui:Button Content="全选/取消" Padding="9,3" FontSize="11.5" Click="SelectAllImagesBtn_Click" Margin="0,0,6,0"/>
+                                    <ui:Button Content="批量收藏" Padding="9,3" FontSize="11.5" Click="BatchFavBtn_Click" Margin="0,0,6,0"/>
+                                    <ui:Button Content="重复图清理" Padding="9,3" FontSize="11.5" Click="DuplicateCleanupBtn_Click" Margin="0,0,6,0" ToolTip="检测并清理重复壁纸"/>
+                                    <ui:Button Content="批量删除" Padding="9,3" FontSize="11.5" Appearance="Danger" Click="BatchDeleteBtn_Click"/>
+                                </StackPanel>
+                                <TextBlock x:Name="LibraryStatusText" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="12" Margin="0,0,16,0"/>
+                                <TextBlock x:Name="LibHoverInfo" VerticalAlignment="Center" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
+                                           FontSize="11.5" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
+                                           Text="悬停图片查看详细信息"/>
+                            </DockPanel>
+                            <ProgressBar x:Name="LibraryDeleteProgressBar" Height="3" Margin="0,4,0,0"
+                                         Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"/>
+                        </StackPanel>
                     </Border>
                 </Grid>
 
@@ -1292,7 +1358,7 @@
                                         <ComboBox x:Name="PerformanceModeCombo" Grid.Column="2" VerticalAlignment="Center">
                                             <ComboBoxItem Content="省电 (15–24 fps)"/>
                                             <ComboBoxItem Content="标准均衡 (60 fps)"/>
-                                            <ComboBoxItem Content="高刷流畅 (60 fps)"/>
+                                            <ComboBoxItem Content="高刷满帧 (原生刷新率)"/>
                                         </ComboBox>
                                     </Grid>
                                     <Border Height="1" Background="{DynamicResource DividerStrokeColorDefaultBrush}" Margin="0,10"/>
@@ -1325,6 +1391,8 @@
                                     <ui:ToggleSwitch x:Name="FullscreenHideCheck" Content="全屏应用 / 游戏时隐藏桌面浮窗" FontSize="12.5" Margin="0,0,0,8"/>
                                     <ui:ToggleSwitch x:Name="FullscreenPauseCheck" Content="全屏应用 / 游戏时暂停壁纸轮播" FontSize="12.5"
                                                      ToolTip="全屏应用或游戏时自动暂停壁纸轮播以节省资源"/>
+                                    <ui:ToggleSwitch x:Name="ConfirmDeleteCheck" Content="删除壁纸前需要二次确认" FontSize="12.5" Margin="0,8,0,0"
+                                                     ToolTip="关闭后按 Delete 或点击删除将直接删除文件，不再弹窗确认"/>
                                 </StackPanel>
                             </Border>
 
@@ -2125,14 +2193,54 @@
                         </Grid>
                     </Border>
 
-                    <!-- Right Panel: Full-Height Virtualized Row-Chunked Image Grid -->
+                    <!-- Right Panel: Top Path Bar + Full-Height Virtualized Row-Chunked Image Grid -->
                     <Grid Grid.Column="2">
                         <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <Grid x:Name="LanGridViewHost" Grid.Row="0" Background="Transparent"
+                        <!-- Remote Path Breadcrumb Bar -->
+                        <Border x:Name="LanPathBar" Grid.Row="0" Style="{StaticResource FluentCardStyle}" Padding="8,4" Margin="0,0,0,6" Visibility="Collapsed">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <ui:Button x:Name="LanUpDirBtn" Grid.Column="0" Padding="8,3" FontSize="11.5" Margin="0,0,8,0"
+                                           Click="LanUpDirBtn_Click" ToolTip="返回上级目录">
+                                    <StackPanel Orientation="Horizontal">
+                                        <ui:SymbolIcon Symbol="ArrowUp24" FontSize="13" Margin="0,0,4,0"/>
+                                        <TextBlock Text="上级" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </ui:Button>
+                                <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                                    <ItemsControl x:Name="LanBreadcrumbItems">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="›" Margin="3,0" Opacity="0.5" VerticalAlignment="Center" Visibility="{Binding SeparatorVisibility}"/>
+                                                    <ui:Button Content="{Binding Label}" Tag="{Binding FullPath}"
+                                                               Appearance="Transparent" Padding="6,2" FontSize="11.5"
+                                                               Click="LanBreadcrumbBtn_Click" ToolTip="{Binding FullPath}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                                <ui:Button x:Name="LanDeleteCurrentDirBtn" Grid.Column="2" Content="删除此文件夹" Appearance="Danger" Padding="8,3" FontSize="11.5" Margin="8,0,0,0"
+                                           Click="LanDeleteCurrentDirBtn_Click" ToolTip="删除当前远程文件夹及其内容"/>
+                            </Grid>
+                        </Border>
+
+                        <Grid x:Name="LanGridViewHost" Grid.Row="1" Background="Transparent"
                               PreviewMouseLeftButtonDown="LanGridViewHost_PreviewMouseLeftButtonDown"
                               PreviewMouseMove="LanGridViewHost_PreviewMouseMove"
                               PreviewMouseLeftButtonUp="LanGridViewHost_PreviewMouseLeftButtonUp">
@@ -2212,9 +2320,15 @@
                                                             <RowDefinition Height="*"/>
                                                             <RowDefinition Height="Auto"/>
                                                         </Grid.RowDefinitions>
-                                                        <!-- Cover -->
-                                                        <Border Grid.Row="0" CornerRadius="10,10,0,0" ClipToBounds="True">
+                                                        <!-- Cover (Image or Folder) -->
+                                                        <Border Grid.Row="0" CornerRadius="10,10,0,0" ClipToBounds="True" Visibility="{Binding ImageVisibility}">
                                                             <Image Source="{Binding Thumbnail}" Stretch="{Binding RelativeSource={RelativeSource AncestorType=Window}, Path=LanImageStretch}" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                        </Border>
+                                                        <Border Grid.Row="0" CornerRadius="10,10,0,0" ClipToBounds="True" Background="#16FFB900" Visibility="{Binding FolderVisibility}">
+                                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                                <ui:SymbolIcon Symbol="Folder24" FontSize="48" Foreground="#FFE8A838"/>
+                                                                <TextBlock Text="双击打开" FontSize="10.5" Opacity="0.6" HorizontalAlignment="Center" Margin="0,4,0,0"/>
+                                                            </StackPanel>
                                                         </Border>
                                                         <!-- Placeholder while lazy-loading -->
                                                         <StackPanel Grid.Row="0" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="{Binding PlaceholderVisibility}">
@@ -2224,8 +2338,11 @@
                                                         <!-- Badges -->
                                                         <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Top"
                                                                     HorizontalAlignment="Left" Margin="8,8,0,0" IsHitTestVisible="False">
-                                                            <Border CornerRadius="5" Padding="7,3" Background="#E6309E5B">
+                                                            <Border CornerRadius="5" Padding="7,3" Background="#E6309E5B" Visibility="{Binding ImageVisibility}">
                                                                 <TextBlock Text="静态" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
+                                                            </Border>
+                                                            <Border CornerRadius="5" Padding="7,3" Background="#E6D9822B" Visibility="{Binding FolderVisibility}">
+                                                                <TextBlock Text="文件夹" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
                                                             </Border>
                                                             <Border CornerRadius="5" Padding="7,3" Background="#E62078D4" Margin="5,0,0,0">
                                                                 <TextBlock Text="{Binding SourceLabel}" Foreground="White" FontSize="10" FontWeight="SemiBold"/>
@@ -2238,11 +2355,12 @@
                                                             <StackPanel>
                                                                 <TextBlock Text="{Binding DisplayName}" Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                                                                            FontSize="11.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}"/>
-                                                                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                                <StackPanel Orientation="Horizontal" Margin="0,2,0,0" Visibility="{Binding ImageVisibility}">
                                                                     <TextBlock Text="{Binding ResolutionText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                     <TextBlock Text="  ·  " Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                     <TextBlock Text="{Binding SizeText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                 </StackPanel>
+                                                                <TextBlock Text="远程文件夹" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10" Margin="0,2,0,0" Visibility="{Binding FolderVisibility}"/>
                                                             </StackPanel>
                                                         </Border>
                                                     </Grid>
@@ -2296,17 +2414,23 @@
                         </Border>
                         </Grid>
 
-                        <Grid Grid.Row="1" Margin="0,6,0,0">
+                        <Grid Grid.Row="2" Margin="0,6,0,0">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock x:Name="LanStatusText" Grid.Column="0" Opacity="0.75" FontSize="12" VerticalAlignment="Center"
+                            <TextBlock x:Name="LanStatusText" Grid.Row="0" Grid.Column="0" Opacity="0.75" FontSize="12" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"
                                        Text="在顶部添加远程服务器，展开左侧目录树浏览并添加远程壁纸文件夹（按需懒加载，不卡顿）"/>
-                            <ui:Button x:Name="LanCancelScanBtn" Grid.Column="1" Content="停止扫描" Appearance="Danger"
+                            <ui:Button x:Name="LanCancelScanBtn" Grid.Row="0" Grid.Column="1" Content="停止扫描" Appearance="Danger"
                                        Padding="10,4" FontSize="11.5" Margin="10,0,0,0" Visibility="Collapsed"
                                        Click="LanCancelScanBtn_Click"/>
+                            <ProgressBar x:Name="LanDeleteProgressBar" Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="2"
+                                         Height="3" Margin="0,4,0,0" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"/>
                         </Grid>
                     </Grid>
                 </Grid>
@@ -2331,6 +2455,26 @@
                     <TextBlock x:Name="ToastText" Text="" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                 </StackPanel>
             </Border>
+
+            <!-- Modern Fluent Delete Confirmation Overlay -->
+            <Grid x:Name="DeleteConfirmOverlay" Grid.ColumnSpan="2" Background="#8C000000" Visibility="Collapsed">
+                <Border MaxWidth="440" MinWidth="360" HorizontalAlignment="Center" VerticalAlignment="Center"
+                        CornerRadius="12" Padding="20,18"
+                        Background="{DynamicResource CardBackgroundFillColorDefaultBrush}"
+                        BorderBrush="{DynamicResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
+                    <StackPanel>
+                        <TextBlock x:Name="DeleteConfirmTitle" Text="确认删除" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="DeleteConfirmDetail" Margin="0,10,0,12" FontSize="12.5" TextWrapping="Wrap"
+                                   Foreground="{DynamicResource TextFillColorSecondaryBrush}"/>
+                        <CheckBox x:Name="DeleteDontAskAgainCheck" Content="下次不再提示（可在「设置」中重新开启）"
+                                  FontSize="12" Margin="0,0,0,14"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ui:Button Content="取消" Padding="14,6" Margin="0,0,8,0" Click="DeleteConfirmCancelBtn_Click"/>
+                            <ui:Button x:Name="DeleteConfirmOkBtn" Content="确认删除" Appearance="Danger" Padding="14,6" Click="DeleteConfirmOkBtn_Click"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
         </Grid>
     </Grid>
 </ui:FluentWindow>

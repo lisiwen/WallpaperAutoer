@@ -532,9 +532,12 @@ public partial class FloatingWidgetWindow : Window
             SourceKind.Wallhaven => "Wallhaven",
             _ => "本地"
         };
-        string folderPath = item?.SourceKind == SourceKind.Local
-            ? (Path.GetDirectoryName(item.FilePath) ?? tempName ?? "")
-            : (tempName ?? item?.ContentHash ?? "预设列表");
+        string folderPath = item?.SourceKind switch
+        {
+            SourceKind.Local => Path.GetDirectoryName(item.FilePath) ?? tempName ?? "",
+            SourceKind.RemoteSmb or SourceKind.RemoteWebDav => FormatRemoteFolderPath(item, tempName),
+            _ => tempName ?? item?.ContentHash ?? "预设列表"
+        };
         string presetName = _session.IsTemporarySourceView
             ? "临时"
             : (_session.Preset?.Name ?? "默认预设");
@@ -542,7 +545,8 @@ public partial class FloatingWidgetWindow : Window
         PresetNameRun.Visibility = item == null && string.IsNullOrEmpty(tempName)
             ? Visibility.Collapsed : Visibility.Visible;
         FolderTypeText.Text = kind;
-        FolderPathRun.Text = string.IsNullOrWhiteSpace(folderPath) ? "" : MiddleTruncate(folderPath, 38);
+        _fullFolderPath = folderPath;
+        UpdateFolderPathDisplay();
         TempSourceIndicator.Visibility = string.IsNullOrWhiteSpace(folderPath) && item == null
             ? Visibility.Collapsed : Visibility.Visible;
 
@@ -574,6 +578,111 @@ public partial class FloatingWidgetWindow : Window
     {
         FavoriteIcon.Symbol = isFavorite ? SymbolRegular.Star24 : SymbolRegular.Star20;
         FavoriteIcon.Foreground = isFavorite ? System.Windows.Media.Brushes.Gold : Foreground;
+    }
+
+    private string _fullFolderPath = "";
+
+    private void FolderPathRun_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (Math.Abs(e.NewSize.Width - e.PreviousSize.Width) > 1.0)
+            UpdateFolderPathDisplay();
+    }
+
+    private void UpdateFolderPathDisplay()
+    {
+        if (string.IsNullOrWhiteSpace(_fullFolderPath))
+        {
+            FolderPathRun.Text = "";
+            return;
+        }
+        double avail = FolderPathRun.ActualWidth;
+        if (avail <= 16)
+        {
+            FolderPathRun.Text = MiddleTruncate(_fullFolderPath, 32);
+            return;
+        }
+        FolderPathRun.Text = MiddleTruncateToWidth(_fullFolderPath, avail);
+    }
+
+    private string MiddleTruncateToWidth(string s, double maxWidth)
+    {
+        if (MeasurePathWidth(s) <= maxWidth) return s;
+        int lo = 4, hi = s.Length - 1, best = 4;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            string candidate = MiddleTruncate(s, mid);
+            if (MeasurePathWidth(candidate) <= maxWidth)
+            {
+                best = mid;
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid - 1;
+            }
+        }
+        return MiddleTruncate(s, best);
+    }
+
+    private double MeasurePathWidth(string text)
+    {
+        var dpi = VisualTreeHelper.GetDpi(FolderPathRun).PixelsPerDip;
+        var ft = new FormattedText(
+            text,
+            System.Globalization.CultureInfo.CurrentUICulture,
+            FlowDirection.LeftToRight,
+            new Typeface(FolderPathRun.FontFamily, FolderPathRun.FontStyle, FolderPathRun.FontWeight, FolderPathRun.FontStretch),
+            FolderPathRun.FontSize,
+            Brushes.White,
+            dpi);
+        return ft.Width;
+    }
+
+    private string FormatRemoteFolderPath(WallpaperItem item, string? fallbackName)
+    {
+        string? rawParent = item.SourceKind == SourceKind.RemoteWebDav
+            ? GetWebDavParentFolder(item.FilePath)
+            : Path.GetDirectoryName(item.FilePath);
+        if (string.IsNullOrWhiteSpace(rawParent))
+            return fallbackName ?? "";
+
+        string normalizedParent = rawParent.Replace('\\', '/').TrimEnd('/');
+        var remoteSrc = _manager.Settings.RemoteSources.FirstOrDefault(s => s.Id == item.ContentHash);
+        if (remoteSrc != null && !string.IsNullOrWhiteSpace(remoteSrc.Address))
+        {
+            string root = Uri.UnescapeDataString(remoteSrc.Address).Replace('\\', '/').TrimEnd('/');
+            int lastSlash = root.LastIndexOf('/');
+            string rootFolder = lastSlash >= 0 && lastSlash < root.Length - 1
+                ? root[(lastSlash + 1)..]
+                : (string.IsNullOrWhiteSpace(remoteSrc.Name) ? root : remoteSrc.Name);
+
+            if (normalizedParent.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            {
+                string sub = normalizedParent[root.Length..].TrimStart('/');
+                return string.IsNullOrEmpty(sub) ? rootFolder : $"{rootFolder}/{sub}";
+            }
+        }
+
+        // Fallback: strip scheme://host or //server so only folder path remains
+        if (Uri.TryCreate(normalizedParent, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            return Uri.UnescapeDataString(uri.AbsolutePath).TrimStart('/');
+        if (normalizedParent.StartsWith("//", StringComparison.Ordinal))
+        {
+            var trimmed = normalizedParent.TrimStart('/');
+            int slash = trimmed.IndexOf('/');
+            if (slash >= 0 && slash < trimmed.Length - 1)
+                return trimmed[(slash + 1)..];
+        }
+        return normalizedParent;
+    }
+
+    private static string? GetWebDavParentFolder(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        int idx = url.LastIndexOf('/');
+        if (idx <= 8) return Uri.UnescapeDataString(url);
+        return Uri.UnescapeDataString(url[..idx]);
     }
 
     private static string Truncate(string s, int max) =>
@@ -757,7 +866,8 @@ public partial class FloatingWidgetWindow : Window
         ActionConfirmOverlay.Visibility = Visibility.Collapsed;
         _confirmOpen = false;
         string? error = await _manager.DeleteWidgetWallpaperAsync(_display.DeviceName);
-        ShowBriefMessage(error ?? "已删除当前壁纸");
+        if (!string.IsNullOrEmpty(error) || !_isBuffering)
+            ShowBriefMessage(error ?? "已删除当前壁纸");
     }
 
     private readonly DispatcherTimer _briefTimer = new(DispatcherPriority.Normal)
