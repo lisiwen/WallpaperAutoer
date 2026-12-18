@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="WPF-UI" Version="3.0.5" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.3.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\WallpaperAutoer.Core\WallpaperAutoer.Core.csproj" />
+    <ProjectReference Include="..\WallpaperAutoer.Data\WallpaperAutoer.Data.csproj" />
+    <ProjectReference Include="..\WallpaperAutoer.Rendering\WallpaperAutoer.Rendering.csproj" />
+  </ItemGroup>
+</Project>

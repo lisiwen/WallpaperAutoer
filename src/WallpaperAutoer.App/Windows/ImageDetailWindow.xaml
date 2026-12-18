@@ -1,0 +1,344 @@
+<Window x:Class="WallpaperAutoer.App.Windows.ImageDetailWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="大图浏览"
+        WindowStyle="None"
+        ResizeMode="CanResize"
+        AllowsTransparency="False"
+        Background="#FF0D0F13"
+        WindowState="Maximized"
+        PreviewKeyDown="Window_KeyDown">
+    <Window.Resources>
+        <Style x:Key="HudBtnStyle" TargetType="Button">
+            <Setter Property="Background" Value="#1EFFFFFF"/>
+            <Setter Property="Foreground" Value="#F2F4F8"/>
+            <Setter Property="BorderBrush" Value="#26FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#38FFFFFF"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#55FFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#50FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="AccentHudBtnStyle" TargetType="Button" BasedOn="{StaticResource HudBtnStyle}">
+            <Setter Property="Background" Value="#FF2563EB"/>
+            <Setter Property="BorderBrush" Value="#FF3B82F6"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#FF1D4ED8"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="DangerHudBtnStyle" TargetType="Button" BasedOn="{StaticResource HudBtnStyle}">
+            <Setter Property="Background" Value="#38EF4444"/>
+            <Setter Property="BorderBrush" Value="#66EF4444"/>
+            <Setter Property="Foreground" Value="#FFFCA5A5"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#66EF4444"/>
+                    <Setter Property="Foreground" Value="White"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="NavSideBtnStyle" TargetType="Button">
+            <Setter Property="Background" Value="#6612151C"/>
+            <Setter Property="Foreground" Value="#F2F4F8"/>
+            <Setter Property="BorderBrush" Value="#30FFFFFF"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Width" Value="46"/>
+            <Setter Property="Height" Value="68"/>
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="12">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#AA252A36"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#60CDFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="DarkComboStyle" TargetType="ComboBox">
+            <Setter Property="Foreground" Value="#FFE8EAF0"/>
+            <Setter Property="Background" Value="#FF252A36"/>
+            <Setter Property="BorderBrush" Value="#FF3A4152"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="FontSize" Value="12"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <!-- Full-bleed Preview Canvas -->
+        <Grid x:Name="PreviewArea"
+              Background="#FF0D0F13"
+              ClipToBounds="True"
+              MouseLeftButtonDown="PreviewArea_MouseLeftButtonDown"
+              MouseMove="PreviewArea_MouseMove"
+              MouseLeftButtonUp="PreviewArea_MouseLeftButtonUp"
+              MouseWheel="PreviewArea_MouseWheel">
+            <Image x:Name="PreviewImage"
+                   Stretch="Uniform"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   RenderOptions.BitmapScalingMode="HighQuality"
+                   RenderTransformOrigin="0.5,0.5">
+                <Image.RenderTransform>
+                    <TransformGroup>
+                        <ScaleTransform x:Name="ImageScaleTransform" ScaleX="1" ScaleY="1"/>
+                        <RotateTransform x:Name="ImageRotateTransform" Angle="0"/>
+                        <TranslateTransform x:Name="ImageTranslateTransform" X="0" Y="0"/>
+                    </TransformGroup>
+                </Image.RenderTransform>
+            </Image>
+
+            <Border x:Name="LoadingBadge"
+                    Visibility="Collapsed"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="#CC161920"
+                    BorderBrush="#30FFFFFF"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="18,10">
+                <TextBlock Text="正在加载高清原图..."
+                           Foreground="#E5E7EB"
+                           FontSize="13"/>
+            </Border>
+
+            <Button x:Name="PrevBtn"
+                    Content="◀"
+                    Style="{StaticResource NavSideBtnStyle}"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Center"
+                    Margin="18,0,0,0"
+                    ToolTip="上一张"
+                    Click="PrevBtn_Click"/>
+
+            <Button x:Name="NextBtn"
+                    Content="▶"
+                    Style="{StaticResource NavSideBtnStyle}"
+                    HorizontalAlignment="Right"
+                    VerticalAlignment="Center"
+                    Margin="0,0,18,0"
+                    ToolTip="下一张"
+                    Click="NextBtn_Click"/>
+        </Grid>
+
+        <!-- Top Translucent HUD Bar -->
+        <Border VerticalAlignment="Top"
+                Margin="16,14,16,0"
+                Background="#C8141820"
+                BorderBrush="#24FFFFFF"
+                BorderThickness="1"
+                CornerRadius="12"
+                Padding="14,9">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <Border x:Name="SourceBadge"
+                        Grid.Column="0"
+                        Background="#2860CDFF"
+                        BorderBrush="#5560CDFF"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        Padding="8,3"
+                        Margin="0,0,10,0"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="SourceBadgeText"
+                               Text="本地"
+                               Foreground="#FF8CE0FF"
+                               FontSize="11"
+                               FontWeight="SemiBold"/>
+                </Border>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock x:Name="FileNameText"
+                               Foreground="#FFF8FAFC"
+                               FontSize="14"
+                               FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="MetaText"
+                               Foreground="#FFD1D5DB"
+                               FontSize="11.5"
+                               Margin="0,2,0,0"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock x:Name="PathText"
+                               Foreground="#FF9CA3AF"
+                               FontSize="11"
+                               Margin="0,1,0,0"
+                               TextTrimming="CharacterEllipsis"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#18FFFFFF"
+                            CornerRadius="6"
+                            Padding="8,4"
+                            Margin="0,0,8,0"
+                            VerticalAlignment="Center">
+                        <TextBlock x:Name="ZoomPercentText"
+                                   Text="100%"
+                                   Foreground="#FFD1D5DB"
+                                   FontSize="12"
+                                   FontFamily="Consolas"/>
+                    </Border>
+                    <Button x:Name="InfoBtn"
+                            Content="详情 (I)"
+                            Style="{StaticResource HudBtnStyle}"
+                            Margin="0,0,6,0"
+                            ToolTip="显示/隐藏图片详细信息 (I)"
+                            Click="InfoBtn_Click"/>
+                    <Button x:Name="CopyPathBtn"
+                            Content="复制路径"
+                            Style="{StaticResource HudBtnStyle}"
+                            Margin="0,0,6,0"
+                            Click="CopyPathBtn_Click"/>
+                    <Button x:Name="ResetViewBtn"
+                            Content="自适应"
+                            Style="{StaticResource HudBtnStyle}"
+                            Margin="0,0,6,0"
+                            ToolTip="重置缩放与旋转 (0)"
+                            Click="ResetViewBtn_Click"/>
+                    <Button x:Name="RotateBtn"
+                            Content="旋转 90°"
+                            Style="{StaticResource HudBtnStyle}"
+                            Margin="0,0,6,0"
+                            ToolTip="顺时针旋转 90° (R)"
+                            Click="RotateBtn_Click"/>
+                    <Button x:Name="FavoriteBtn"
+                            Content="☆ 收藏"
+                            Style="{StaticResource HudBtnStyle}"
+                            Margin="0,0,6,0"
+                            Click="FavoriteBtn_Click"/>
+                    <Button x:Name="OpenFolderBtn"
+                            Content="打开位置"
+                            Style="{StaticResource HudBtnStyle}"
+                            Margin="0,0,6,0"
+                            Click="OpenFolderBtn_Click"/>
+                    <Button x:Name="CloseBtn"
+                            Content="✕ 关闭"
+                            Style="{StaticResource HudBtnStyle}"
+                            ToolTip="关闭大图浏览 (Esc / 单击空白处)"
+                            Click="CloseBtn_Click"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Collapsible Detail Info Drawer -->
+        <Border x:Name="InfoDrawer"
+                Visibility="Collapsed"
+                VerticalAlignment="Top"
+                HorizontalAlignment="Right"
+                Margin="0,84,16,0"
+                Width="390"
+                Background="#DD141820"
+                BorderBrush="#30FFFFFF"
+                BorderThickness="1"
+                CornerRadius="12"
+                Padding="16,14">
+            <StackPanel>
+                <TextBlock Text="图片详细信息" Foreground="#FFF8FAFC" FontSize="13.5" FontWeight="SemiBold" Margin="0,0,0,10"/>
+                <TextBlock x:Name="DetailSourceText" Foreground="#FFD1D5DB" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailOriginText" Foreground="#FFD1D5DB" FontSize="12" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailPathFullText" Foreground="#FF9CA3AF" FontSize="11.5" Margin="0,0,0,6" TextWrapping="Wrap"/>
+                <TextBlock x:Name="DetailDimensionsText" Foreground="#FFD1D5DB" FontSize="12" Margin="0,0,0,6"/>
+                <TextBlock x:Name="DetailSizeTimeText" Foreground="#FF9CA3AF" FontSize="11.5" Margin="0,0,0,6"/>
+                <TextBlock x:Name="DetailTagsText" Foreground="#FF8CE0FF" FontSize="11.5" TextWrapping="Wrap"/>
+            </StackPanel>
+        </Border>
+
+        <!-- Bottom Translucent Action Dock -->
+        <Border VerticalAlignment="Bottom"
+                HorizontalAlignment="Center"
+                Margin="16,0,16,18"
+                Background="#D4141820"
+                BorderBrush="#28FFFFFF"
+                BorderThickness="1"
+                CornerRadius="14"
+                Padding="14,9">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <TextBlock Text="目标文件夹"
+                           Foreground="#FF9CA3AF"
+                           FontSize="12"
+                           VerticalAlignment="Center"
+                           Margin="0,0,8,0"/>
+                <ComboBox x:Name="QuickDownloadFolderCombo"
+                          Style="{StaticResource DarkComboStyle}"
+                          Width="190"
+                          Margin="0,0,8,0"
+                          VerticalAlignment="Center"/>
+                <Button x:Name="QuickDownloadBtn"
+                        Content="移动到文件夹"
+                        Style="{StaticResource HudBtnStyle}"
+                        Margin="0,0,14,0"
+                        Click="QuickDownloadBtn_Click"/>
+
+                <Border Width="1" Height="22" Background="#24FFFFFF" Margin="0,0,14,0"/>
+
+                <TextBlock Text="应用到屏幕"
+                           Foreground="#FF9CA3AF"
+                           FontSize="12"
+                           VerticalAlignment="Center"
+                           Margin="0,0,8,0"/>
+                <ComboBox x:Name="MonitorTargetCombo"
+                          Style="{StaticResource DarkComboStyle}"
+                          Width="160"
+                          Margin="0,0,8,0"
+                          VerticalAlignment="Center"/>
+                <Button x:Name="ApplyBtn"
+                        Content="设为壁纸"
+                        Style="{StaticResource AccentHudBtnStyle}"
+                        Margin="0,0,14,0"
+                        Click="ApplyBtn_Click"/>
+
+                <Border Width="1" Height="22" Background="#24FFFFFF" Margin="0,0,14,0"/>
+
+                <Button x:Name="DeleteBtn"
+                        Content="删除"
+                        Style="{StaticResource DangerHudBtnStyle}"
+                        Click="DeleteBtn_Click"/>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

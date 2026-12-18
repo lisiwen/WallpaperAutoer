@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/WallpaperAutoer.App/WallpaperAutoer.App.csproj" />
+    <Project Path="src/WallpaperAutoer.Core/WallpaperAutoer.Core.csproj" />
+    <Project Path="src/WallpaperAutoer.Data/WallpaperAutoer.Data.csproj" />
+    <Project Path="src/WallpaperAutoer.Rendering/WallpaperAutoer.Rendering.csproj" />
+  </Folder>
+</Solution>
