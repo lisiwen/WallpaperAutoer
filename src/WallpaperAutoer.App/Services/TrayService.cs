@@ -16,7 +16,7 @@ public sealed class TrayService : IDisposable
 
     public TrayService()
     {
-        _appIcon = CreateDefaultIcon();
+        _appIcon = LoadAppIcon() ?? CreateDefaultIcon();
         var menu = new WinForms.ContextMenuStrip
         {
             Font = new Font("Microsoft YaHei UI", 9.5f),
@@ -74,6 +74,18 @@ public sealed class TrayService : IDisposable
         g.DrawRectangle(pen, 8, 9, 16, 14);
         g.FillEllipse(Brushes.White, 11, 12, 4, 4);
         return Icon.FromHandle(bmp.GetHicon());
+    }
+
+    private static Icon? LoadAppIcon()
+    {
+        try
+        {
+            var exePath = Environment.ProcessPath;
+            if (!string.IsNullOrEmpty(exePath) && System.IO.File.Exists(exePath))
+                return Icon.ExtractAssociatedIcon(exePath);
+        }
+        catch { }
+        return null;
     }
 
     public void Dispose()
