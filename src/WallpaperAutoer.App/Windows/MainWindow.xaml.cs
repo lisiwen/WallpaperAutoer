@@ -37,6 +37,7 @@ public sealed class LibraryItemViewModel : INotifyPropertyChanged
 {
     private BitmapSource? _thumbnail;
     private bool _isSelected;
+    private string _folderSubText = "本地文件夹";
 
     public WallpaperItem Item { get; }
     public bool IsFolder { get; }
@@ -45,6 +46,11 @@ public sealed class LibraryItemViewModel : INotifyPropertyChanged
 
     public Visibility FolderVisibility => IsFolder ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ImageVisibility => IsFolder ? Visibility.Collapsed : Visibility.Visible;
+    public string FolderSubText
+    {
+        get => _folderSubText;
+        set { _folderSubText = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FolderSubText))); }
+    }
 
     public BitmapSource? Thumbnail
     {
@@ -1251,6 +1257,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             {
                 _localCurrentDir = Directory.GetParent(Path.TrimEndingDirectorySeparator(dirPath))?.FullName;
             }
+            _db.RemoveWallpapersUnderDirectory(dirPath);
+            _manager.RefreshAllPlaylists();
             ShowToast($"已将文件夹移至回收站：{name}", ToastKind.Success);
             RefreshLibrary();
         }
@@ -1307,15 +1315,78 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         ShowToast($"本地图库缩放：{nextCols} 列", ToastKind.Info);
     }
 
+    private void LocalEditPathBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrWhiteSpace(_localCurrentDir)) return;
+        LocalBreadcrumbScroll.Visibility = Visibility.Collapsed;
+        LocalPathEditBox.Text = _localCurrentDir;
+        LocalPathEditBox.Visibility = Visibility.Visible;
+        LocalPathEditBox.Focus();
+        LocalPathEditBox.SelectAll();
+    }
+
+    private void LocalPathEditBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            string target = LocalPathEditBox.Text.Trim();
+            LocalPathEditBox.Visibility = Visibility.Collapsed;
+            LocalBreadcrumbScroll.Visibility = Visibility.Visible;
+            if (Directory.Exists(target))
+                NavigateToLocalDirectory(target);
+            else
+                ShowToast($"路径不存在：{target}", ToastKind.Warning);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            LocalPathEditBox.Visibility = Visibility.Collapsed;
+            LocalBreadcrumbScroll.Visibility = Visibility.Visible;
+            e.Handled = true;
+        }
+    }
+
+    private void LocalPathEditBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        LocalPathEditBox.Visibility = Visibility.Collapsed;
+        LocalBreadcrumbScroll.Visibility = Visibility.Visible;
+    }
+
     private async void Card_Loaded(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is LibraryItemViewModel vm && !vm.IsFolder && !vm.ThumbnailRequested)
+        if (sender is not FrameworkElement fe || fe.DataContext is not LibraryItemViewModel vm || vm.ThumbnailRequested)
+            return;
+
+        if (vm.IsFolder)
         {
             vm.ThumbnailRequested = true;
-            var bmp = await _thumbnails.GetThumbnailAsync(vm.Item.FilePath);
-            if (bmp != null)
-                await Dispatcher.InvokeAsync(() => vm.Thumbnail = bmp);
+            string dir = vm.FolderPath;
+            string summary = await Task.Run(() =>
+            {
+                try
+                {
+                    if (!Directory.Exists(dir)) return "本地文件夹";
+                    int imgs = 0;
+                    int dirs = 0;
+                    foreach (var f in Directory.EnumerateFiles(dir))
+                        if (LocalImageExtensions.Contains(Path.GetExtension(f))) imgs++;
+                    foreach (var _ in Directory.EnumerateDirectories(dir))
+                        dirs++;
+                    if (imgs == 0 && dirs == 0) return "空文件夹";
+                    if (dirs == 0) return $"{imgs} 张图片";
+                    if (imgs == 0) return $"{dirs} 个子文件夹";
+                    return $"{imgs} 张图片 · {dirs} 个子文件夹";
+                }
+                catch { return "本地文件夹"; }
+            });
+            await Dispatcher.InvokeAsync(() => vm.FolderSubText = summary);
+            return;
         }
+
+        vm.ThumbnailRequested = true;
+        var bmp = await _thumbnails.GetThumbnailAsync(vm.Item.FilePath);
+        if (bmp != null)
+            await Dispatcher.InvokeAsync(() => vm.Thumbnail = bmp);
     }
 
     private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -1335,11 +1406,35 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             return;
         }
 
+        if (e.Key == Key.System && e.SystemKey == Key.Up && (Keyboard.Modifiers & ModifierKeys.Alt) != 0)
+        {
+            if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
+            if (LibraryPage.Visibility == Visibility.Visible && LocalPathBar.Visibility == Visibility.Visible)
+            {
+                LocalUpDirBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+            if (LanPage.Visibility == Visibility.Visible && LanPathBar.Visibility == Visibility.Visible)
+            {
+                LanUpDirBtn_Click(this, new RoutedEventArgs());
+                e.Handled = true;
+                return;
+            }
+        }
+
         if (e.Key != Key.Delete) return;
         if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
 
         if (LibraryPage.Visibility == Visibility.Visible)
         {
+            var selectedFolder = _localFolderItems.FirstOrDefault(x => x.IsSelected);
+            if (selectedFolder != null)
+            {
+                DeleteLocalFolderWithConfirm(selectedFolder.FolderPath);
+                e.Handled = true;
+                return;
+            }
             List<LibraryItemViewModel> selected = GridViewHost.Visibility == Visibility.Visible
                 ? _libraryItems.Where(x => x.IsSelected).ToList()
                 : SplitViewHost.Visibility == Visibility.Visible
@@ -1353,12 +1448,35 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
         else if (LanPage.Visibility == Visibility.Visible)
         {
+            var selectedFolder = _lanFolderItems.FirstOrDefault(x => x.IsSelected);
+            if (selectedFolder != null)
+            {
+                _ = DeleteRemoteDirectoryWithConfirmAsync(selectedFolder.Source, selectedFolder.Entry.RemotePathOrUrl);
+                e.Handled = true;
+                return;
+            }
             var selected = _lanImages.Where(x => x.IsSelected).ToList();
             if (selected.Count > 0)
             {
                 _ = DeleteRemoteItemsAsync(selected);
                 e.Handled = true;
             }
+        }
+    }
+
+    private void MainWindow_PreviewMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.XButton1) return;
+        if (Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase) return;
+        if (LibraryPage.Visibility == Visibility.Visible && LocalPathBar.Visibility == Visibility.Visible)
+        {
+            LocalUpDirBtn_Click(this, new RoutedEventArgs());
+            e.Handled = true;
+        }
+        else if (LanPage.Visibility == Visibility.Visible && LanPathBar.Visibility == Visibility.Visible)
+        {
+            LanUpDirBtn_Click(this, new RoutedEventArgs());
+            e.Handled = true;
         }
     }
 
@@ -1414,6 +1532,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
         else
         {
+            foreach (var it in _localFolderItems) it.IsSelected = false;
             foreach (var it in _libraryItems)
                 if (it != vm) it.IsSelected = false;
             vm.IsSelected = true;
@@ -2072,6 +2191,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             var rowItems = _gridRows[r];
             for (int c = 0; c < rowItems.Count; c++)
             {
+                if (rowItems[c].IsFolder)
+                {
+                    rowItems[c].IsSelected = false;
+                    continue;
+                }
                 // Match the adaptive card template: dynamic width + 10 margin stride
                 double stride = GridCardWidth + 10;
                 double cardX = rowPos.X + c * stride + 5;
@@ -2697,6 +2821,21 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
 
         RefreshDetailMoveRulesList();
         RefreshClearWinWallpaperMonitors();
+        UpdateCacheSizeText();
+    }
+
+    private void UpdateCacheSizeText()
+    {
+        if (CacheSizeText == null) return;
+        long bytes = _thumbnails.GetDiskCacheBytes();
+        CacheSizeText.Text = $"当前本地/远程缩略图磁盘缓存：{bytes / (1024.0 * 1024.0):F1} MB";
+    }
+
+    private void ClearThumbCacheBtn_Click(object sender, RoutedEventArgs e)
+    {
+        int removed = _thumbnails.ClearAllCache();
+        UpdateCacheSizeText();
+        ShowToast($"已清理 {removed} 个缩略图缓存文件", ToastKind.Success);
     }
 
     private sealed record ClearWallpaperMonitorOption(MonitorDisplayInfo? Monitor, string Label);
@@ -4514,6 +4653,41 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         await LoadRemoteGridForSourceAsync(nextCfg, null);
     }
 
+    private void LanEditPathBtn_Click(object sender, RoutedEventArgs e)
+    {
+        if (_activeLanSource == null) return;
+        LanBreadcrumbScroll.Visibility = Visibility.Collapsed;
+        LanPathEditBox.Text = _activeLanSource.Address;
+        LanPathEditBox.Visibility = Visibility.Visible;
+        LanPathEditBox.Focus();
+        LanPathEditBox.SelectAll();
+    }
+
+    private async void LanPathEditBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            string target = LanPathEditBox.Text.Trim();
+            LanPathEditBox.Visibility = Visibility.Collapsed;
+            LanBreadcrumbScroll.Visibility = Visibility.Visible;
+            if (!string.IsNullOrWhiteSpace(target))
+                await NavigateToLanDirectoryAsync(target);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            LanPathEditBox.Visibility = Visibility.Collapsed;
+            LanBreadcrumbScroll.Visibility = Visibility.Visible;
+            e.Handled = true;
+        }
+    }
+
+    private void LanPathEditBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        LanPathEditBox.Visibility = Visibility.Collapsed;
+        LanBreadcrumbScroll.Visibility = Visibility.Visible;
+    }
+
     private async void LanUpDirBtn_Click(object sender, RoutedEventArgs e)
     {
         if (_activeLanSource == null) return;
@@ -4706,6 +4880,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
         }
         else
         {
+            foreach (var it in _lanFolderItems) it.IsSelected = false;
             foreach (var it in _lanImages)
                 if (it != vm) it.IsSelected = false;
             vm.IsSelected = true;
@@ -4736,6 +4911,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
 
     private void UpdateLanSelectionCount()
     {
+        var selFolder = _lanFolderItems.FirstOrDefault(x => x.IsSelected);
+        if (selFolder != null)
+        {
+            LanSelectedText.Text = $"已选文件夹：{selFolder.DisplayName}";
+            LanSelectedText.Visibility = Visibility.Visible;
+            return;
+        }
         int count = _lanImages.Count(x => x.IsSelected);
         LanSelectedText.Text = count > 0 ? $"已选 {count} 张" : string.Empty;
         LanSelectedText.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -4792,6 +4974,11 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow, INotifyPropertyC
             var rowItems = _lanGridRows[r];
             for (int c = 0; c < rowItems.Count; c++)
             {
+                if (rowItems[c].IsFolder)
+                {
+                    rowItems[c].IsSelected = false;
+                    continue;
+                }
                 double stride = LanCardWidth + 10;
                 double cardX = rowPos.X + c * stride + 5;
                 var cardRect = new Rect(cardX, rowPos.Y + 5, LanCardWidth, LanCardHeight);

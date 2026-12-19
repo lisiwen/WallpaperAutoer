@@ -12,6 +12,7 @@
                  WindowStartupLocation="Manual"
                  ExtendsContentIntoTitleBar="True"
                  WindowBackdropType="None"
+                 PreviewMouseDown="MainWindow_PreviewMouseDown"
                  Closing="FluentWindow_Closing">
     <Window.Resources>
         <!-- Theme-aware surfaces: alias to WPF-UI brushes so popups follow light/dark theme -->
@@ -637,26 +638,35 @@
                                     <TextBlock Text="上级" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </ui:Button>
-                            <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
-                                <ItemsControl x:Name="LocalBreadcrumbItems">
-                                    <ItemsControl.ItemsPanel>
-                                        <ItemsPanelTemplate>
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center"/>
-                                        </ItemsPanelTemplate>
-                                    </ItemsControl.ItemsPanel>
-                                    <ItemsControl.ItemTemplate>
-                                        <DataTemplate>
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock Text="›" Margin="3,0" Opacity="0.5" VerticalAlignment="Center" Visibility="{Binding SeparatorVisibility}"/>
-                                                <ui:Button Content="{Binding Label}" Tag="{Binding FullPath}"
-                                                           Appearance="Transparent" Padding="6,2" FontSize="11.5"
-                                                           Click="LocalBreadcrumbBtn_Click" ToolTip="{Binding FullPath}"/>
-                                            </StackPanel>
-                                        </DataTemplate>
-                                    </ItemsControl.ItemTemplate>
-                                </ItemsControl>
-                            </ScrollViewer>
+                            <Grid Grid.Column="1" VerticalAlignment="Center">
+                                <ScrollViewer x:Name="LocalBreadcrumbScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                                    <ItemsControl x:Name="LocalBreadcrumbItems">
+                                        <ItemsControl.ItemsPanel>
+                                            <ItemsPanelTemplate>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"/>
+                                            </ItemsPanelTemplate>
+                                        </ItemsControl.ItemsPanel>
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <TextBlock Text="›" Margin="3,0" Opacity="0.5" VerticalAlignment="Center" Visibility="{Binding SeparatorVisibility}"/>
+                                                    <ui:Button Content="{Binding Label}" Tag="{Binding FullPath}"
+                                                               Appearance="Transparent" Padding="6,2" FontSize="11.5"
+                                                               Click="LocalBreadcrumbBtn_Click" ToolTip="{Binding FullPath}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                                <ui:TextBox x:Name="LocalPathEditBox" Visibility="Collapsed" FontSize="12" Padding="8,3"
+                                            PlaceholderText="输入本地路径后按 Enter 跳转，Esc 取消"
+                                            KeyDown="LocalPathEditBox_KeyDown" LostFocus="LocalPathEditBox_LostFocus"/>
+                            </Grid>
                             <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0">
+                                <ui:Button x:Name="LocalEditPathBtn" Padding="7,3" FontSize="11.5" Margin="0,0,4,0"
+                                           Click="LocalEditPathBtn_Click" ToolTip="编辑/粘贴路径跳转">
+                                    <ui:SymbolIcon Symbol="Edit24" FontSize="13"/>
+                                </ui:Button>
                                 <ui:Button Content="打开位置" Padding="8,3" FontSize="11.5" Margin="0,0,4,0"
                                            Click="LocalOpenCurrentDirBtn_Click" ToolTip="在资源管理器中打开当前目录"/>
                                 <ui:Button x:Name="LocalDeleteCurrentDirBtn" Content="删除目录" Appearance="Danger" Padding="8,3" FontSize="11.5"
@@ -789,7 +799,7 @@
                                                                         <TextBlock Text="  ·  " Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                         <TextBlock Text="{Binding SizeText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10"/>
                                                                     </StackPanel>
-                                                                    <TextBlock Text="本地文件夹" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10" Margin="0,2,0,0" Visibility="{Binding FolderVisibility}"/>
+                                                                    <TextBlock Text="{Binding FolderSubText}" Foreground="{DynamicResource TextFillColorSecondaryBrush}" FontSize="10" Margin="0,2,0,0" Visibility="{Binding FolderVisibility}"/>
                                                                 </StackPanel>
                                                             </Border>
                                                         </Grid>
@@ -1409,10 +1419,27 @@
                                             <ColumnDefinition Width="8"/>
                                             <ColumnDefinition Width="Auto"/>
                                         </Grid.ColumnDefinitions>
-                                        <ComboBox x:Name="ClearWinWallpaperMonitorCombo" Grid.Column="0" DisplayMemberPath="Label" VerticalAlignment="Center"/>
+                                         <ComboBox x:Name="ClearWinWallpaperMonitorCombo" Grid.Column="0" DisplayMemberPath="Label" VerticalAlignment="Center"/>
                                         <ui:Button Grid.Column="2" Content="移除 Windows 壁纸" Click="ClearWinWallpaperBtn_Click" VerticalAlignment="Center"/>
                                     </Grid>
                                 </StackPanel>
+                            </Border>
+
+                            <!-- 缩略图与缓存管理 -->
+                            <Border Style="{StaticResource FluentCardStyle}" Padding="14,12" Margin="0,0,0,10">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="8"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="缩略图与缓存管理" FontWeight="SemiBold" FontSize="13.5"/>
+                                        <TextBlock x:Name="CacheSizeText" Text="正在计算缓存大小..."
+                                                   FontSize="11" Foreground="{DynamicResource TextFillColorSecondaryBrush}" Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <ui:Button Grid.Column="2" Content="一键清理缓存" Click="ClearThumbCacheBtn_Click" VerticalAlignment="Center"/>
+                                </Grid>
                             </Border>
 
                             <!-- 大图浏览快捷键与移动规则 -->
@@ -2216,27 +2243,38 @@
                                         <TextBlock Text="上级" VerticalAlignment="Center"/>
                                     </StackPanel>
                                 </ui:Button>
-                                <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
-                                    <ItemsControl x:Name="LanBreadcrumbItems">
-                                        <ItemsControl.ItemsPanel>
-                                            <ItemsPanelTemplate>
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center"/>
-                                            </ItemsPanelTemplate>
-                                        </ItemsControl.ItemsPanel>
-                                        <ItemsControl.ItemTemplate>
-                                            <DataTemplate>
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <TextBlock Text="›" Margin="3,0" Opacity="0.5" VerticalAlignment="Center" Visibility="{Binding SeparatorVisibility}"/>
-                                                    <ui:Button Content="{Binding Label}" Tag="{Binding FullPath}"
-                                                               Appearance="Transparent" Padding="6,2" FontSize="11.5"
-                                                               Click="LanBreadcrumbBtn_Click" ToolTip="{Binding FullPath}"/>
-                                                </StackPanel>
-                                            </DataTemplate>
-                                        </ItemsControl.ItemTemplate>
-                                    </ItemsControl>
-                                </ScrollViewer>
-                                <ui:Button x:Name="LanDeleteCurrentDirBtn" Grid.Column="2" Content="删除此文件夹" Appearance="Danger" Padding="8,3" FontSize="11.5" Margin="8,0,0,0"
-                                           Click="LanDeleteCurrentDirBtn_Click" ToolTip="删除当前远程文件夹及其内容"/>
+                                <Grid Grid.Column="1" VerticalAlignment="Center">
+                                    <ScrollViewer x:Name="LanBreadcrumbScroll" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center">
+                                        <ItemsControl x:Name="LanBreadcrumbItems">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <TextBlock Text="›" Margin="3,0" Opacity="0.5" VerticalAlignment="Center" Visibility="{Binding SeparatorVisibility}"/>
+                                                        <ui:Button Content="{Binding Label}" Tag="{Binding FullPath}"
+                                                                   Appearance="Transparent" Padding="6,2" FontSize="11.5"
+                                                                   Click="LanBreadcrumbBtn_Click" ToolTip="{Binding FullPath}"/>
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </ScrollViewer>
+                                    <ui:TextBox x:Name="LanPathEditBox" Visibility="Collapsed" FontSize="12" Padding="8,3"
+                                                PlaceholderText="输入远程路径/URL后按 Enter 跳转，Esc 取消"
+                                                KeyDown="LanPathEditBox_KeyDown" LostFocus="LanPathEditBox_LostFocus"/>
+                                </Grid>
+                                <StackPanel Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0">
+                                    <ui:Button x:Name="LanEditPathBtn" Padding="7,3" FontSize="11.5" Margin="0,0,4,0"
+                                               Click="LanEditPathBtn_Click" ToolTip="编辑/粘贴远程路径跳转">
+                                        <ui:SymbolIcon Symbol="Edit24" FontSize="13"/>
+                                    </ui:Button>
+                                    <ui:Button x:Name="LanDeleteCurrentDirBtn" Content="删除此文件夹" Appearance="Danger" Padding="8,3" FontSize="11.5"
+                                               Click="LanDeleteCurrentDirBtn_Click" ToolTip="删除当前远程文件夹及其内容"/>
+                                </StackPanel>
                             </Grid>
                         </Border>
 

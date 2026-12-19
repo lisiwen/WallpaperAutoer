@@ -163,6 +163,20 @@ public sealed class AppDatabase : IDisposable
         }
     }
 
+    public int RemoveWallpapersUnderDirectory(string dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath)) return 0;
+        string norm = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dirPath)) + Path.DirectorySeparatorChar;
+        lock (_writeGate)
+        {
+            using var conn = OpenConnection();
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "DELETE FROM wallpapers WHERE LOWER(file_path) LIKE LOWER($prefix)";
+            cmd.Parameters.AddWithValue("$prefix", norm + "%");
+            return cmd.ExecuteNonQuery();
+        }
+    }
+
     public void SyncFolderItems(long folderId, IReadOnlyList<WallpaperItem> scannedItems)
     {
         lock (_writeGate)

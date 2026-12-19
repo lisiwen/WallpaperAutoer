@@ -814,6 +814,7 @@ public partial class FloatingWidgetWindow : Window
     private void MoveFileBtn_Click(object sender, RoutedEventArgs e)
     {
         var item = _session.CurrentItem;
+        if (item == null) return;
         if (QuickSourcePopup != null) QuickSourcePopup.IsOpen = false;
         var targets = _manager.GetWidgetMoveTargets();
         if (targets.Count == 0)
@@ -847,6 +848,7 @@ public partial class FloatingWidgetWindow : Window
     private void DeleteFileBtn_Click(object sender, RoutedEventArgs e)
     {
         var item = _session.CurrentItem;
+        if (item == null) return;
         if (QuickSourcePopup != null) QuickSourcePopup.IsOpen = false;
         if (MoveTargetPopup != null) MoveTargetPopup.IsOpen = false;
         ConfirmText.Text = $"确定删除「{Truncate(item.FileName, 14)}」？";

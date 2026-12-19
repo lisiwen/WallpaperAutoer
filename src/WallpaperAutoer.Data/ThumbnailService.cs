@@ -87,6 +87,21 @@ public sealed class ThumbnailService
         }
     }
 
+    public long GetDiskCacheBytes()
+    {
+        long total = 0;
+        try
+        {
+            if (Directory.Exists(_cacheDir))
+            {
+                foreach (var fi in new DirectoryInfo(_cacheDir).EnumerateFiles("*", SearchOption.TopDirectoryOnly))
+                    total += fi.Length;
+            }
+        }
+        catch { }
+        return total;
+    }
+
     public int ClearAllCache()
     {
         _memoryCache.Clear();
