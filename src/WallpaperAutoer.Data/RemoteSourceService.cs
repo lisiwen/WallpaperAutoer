@@ -38,6 +38,7 @@ public sealed class RemoteSourceService
     };
 
     private static readonly HttpClient Http = CreateWebDavClient();
+    private static long _webDavRateLimitedUntil;
     private readonly SemaphoreSlim _thumbGate = new(2);
 
     private static HttpClient CreateWebDavClient()
@@ -249,7 +250,7 @@ public sealed class RemoteSourceService
         {
             string trimmed = uncPath.Trim().TrimEnd('\\');
             if (!trimmed.StartsWith(@"\\", StringComparison.Ordinal))
-                throw new ArgumentException("SMB 路径必须以 \\\\ 开头，例如 \\\\192.168.1.10 或 \\\\NAS\\Photos");
+                throw new ArgumentException("SMB 路径必须以 \\\\ 开头，例如 \\\\192.168.1.x 或 \\\\NAS\\Photos");
 
             if (!string.IsNullOrWhiteSpace(username))
             {
@@ -599,6 +600,8 @@ public sealed class RemoteSourceService
     {
         if (source.Kind == SourceKind.RemoteSmb)
         {
+            // 锁屏/休眠后 Windows 会丢弃已建立的 SMB 会话，读文件前必须用配置账号重新认证。
+            EnsureSmbConnection(source);
             await using var fs = new FileStream(
                 remotePathOrUrl,
                 FileMode.Open,
@@ -622,9 +625,36 @@ public sealed class RemoteSourceService
             return ms.ToArray();
         }
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, remotePathOrUrl);
-        ApplyBasicAuth(req, source);
-        using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        if (Environment.TickCount64 < _webDavRateLimitedUntil)
+            throw new HttpRequestException("远程服务器限流中，请稍后再试 (429)");
+
+        HttpResponseMessage? resp = null;
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, remotePathOrUrl);
+            ApplyBasicAuth(req, source);
+            resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            int status = (int)resp.StatusCode;
+            if (status == 429)
+            {
+                // Server-wide cooldown: stop all WebDAV reads for a while instead of
+                // hammering it with retries (which made foreground fetches fail too).
+                _webDavRateLimitedUntil = Environment.TickCount64 + 60_000;
+                resp.Dispose();
+                resp = null;
+                throw new HttpRequestException("远程服务器限流中，请稍后再试 (429)");
+            }
+            if ((status == 401 || status >= 500) && attempt < 2)
+            {
+                resp.Dispose();
+                resp = null;
+                await Task.Delay(700 * (attempt + 1), ct).ConfigureAwait(false);
+                continue;
+            }
+            break;
+        }
+        using (resp)
+        {
         resp.EnsureSuccessStatusCode();
 
         long? contentLength = resp.Content.Headers.ContentLength;
@@ -647,6 +677,7 @@ public sealed class RemoteSourceService
         }
         progress?.Report(1.0);
         return outMs.ToArray();
+        }
     }
 
     public Task<WallpaperItem?> DownloadToLocalAsync(
@@ -946,7 +977,7 @@ public sealed class RemoteSourceService
         }
     }
 
-    private static void TryConnectNetResource(string remoteName, string username, string? password)
+    private static bool TryConnectNetResource(string remoteName, string username, string? password)
     {
         try
         {
@@ -955,9 +986,30 @@ public sealed class RemoteSourceService
                 dwType = 1, // RESOURCETYPE_DISK
                 lpRemoteName = remoteName
             };
-            WNetAddConnection2(ref nr, password ?? string.Empty, username, 0);
+            int rc = WNetAddConnection2(ref nr, password ?? string.Empty, username, 0);
+            if (rc != 0)
+            {
+                AppLogger.Error("Remote", $"SMB connect failed rc={rc} to {remoteName} as {username}");
+                return false;
+            }
+            return true;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            AppLogger.Error("Remote", $"SMB connect threw for {remoteName}", ex);
+            return false;
+        }
+    }
+
+    /// <summary>Re-authenticate an SMB share before reading (sessions die after lock/sleep).</summary>
+    private static void EnsureSmbConnection(RemoteSourceConfig source)
+    {
+        if (string.IsNullOrWhiteSpace(source.Username)) return;
+        string remote = source.Address.Trim().TrimEnd('\\');
+        // Drop a stale session first, otherwise re-auth can fail with ERROR_SESSION_CREDENTIAL_CONFLICT.
+        try { WNetCancelConnection2(remote, 0, 1); } catch { }
+        if (!TryConnectNetResource(remote, source.Username, source.Password))
+            throw new IOException($"无法连接远程共享 {remote}（用户名或密码不正确，或网络不可达）");
     }
 
     private static List<string> EnumerateServerShares(string serverName)
@@ -991,6 +1043,9 @@ public sealed class RemoteSourceService
 
     [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
     private static extern int WNetAddConnection2(ref NETRESOURCE lpNetResource, string lpPassword, string lpUserName, int dwFlags);
+
+    [DllImport("mpr.dll", CharSet = CharSet.Unicode)]
+    private static extern int WNetCancelConnection2(string lpName, int dwFlags, int fForce);
 
     [DllImport("netapi32.dll", CharSet = CharSet.Unicode)]
     private static extern int NetShareEnum(string servername, int level, out IntPtr bufptr, int prefmaxlen,

@@ -270,6 +270,19 @@ public sealed class MonitorManager : IDisposable
                             catch (Exception ex)
                             {
                                 AppLogger.Error("Transition", $"{display.DeviceName} failed remote fetch for {e.TargetItem.FileName}", ex);
+                                string errText = ex.Message ?? "";
+                                bool rateLimited = errText.Contains("429") || errText.Contains("限流");
+                                if (rateLimited)
+                                {
+                                    // Not a dead file: keep the list intact and tell the user to wait.
+                                    SetRemoteLoadStatus("远程服务器限流中，已暂停加载，请稍后再试", autoClearMs: 6000);
+                                    await _dispatcher.InvokeAsync(() =>
+                                    {
+                                        widget.SetBuffering(false);
+                                        widget.ShowErrorMessage("远程服务器限流中 (429)，请稍后再试");
+                                    });
+                                    return;
+                                }
                                 int streak = _remoteFailStreak.AddOrUpdate(display.DeviceName, 1, (_, v) => v + 1);
                                 _remoteService.RemoveFromListCache(remoteSrc, e.TargetItem.FilePath);
                                 if (streak < 5 && session.Playlist.Count > 1)
@@ -279,7 +292,9 @@ public sealed class MonitorManager : IDisposable
                                 }
                                 else
                                 {
-                                    SetRemoteLoadStatus($"远程壁纸加载失败：{e.TargetItem.FileName}", autoClearMs: 4000);
+                                    string reason = string.IsNullOrWhiteSpace(errText) ? "未知错误" : errText;
+                                    SetRemoteLoadStatus($"远程壁纸加载失败：{reason}", autoClearMs: 6000);
+                                    await _dispatcher.InvokeAsync(() => widget.ShowErrorMessage($"远程加载失败：{reason}"));
                                     session.NotifyTransitionCompleted();
                                 }
                                 return;
@@ -581,7 +596,8 @@ public sealed class MonitorManager : IDisposable
             {
                 session.SetTemporarySource(source.DisplayName);
                 session.UpdateItems(items);
-                var first = items[0];
+                // UpdateItems re-sorts/re-shuffles by the preset; Playlist[0] is the real first item.
+                var first = session.Playlist.FirstOrDefault() ?? items[0];
                 session.JumpToItemImmediate(first.Id);
             });
             SetRemoteLoadStatus($"已切换到「{source.DisplayName}」({items.Count} 张)", autoClearMs: 3000);
@@ -613,7 +629,8 @@ public sealed class MonitorManager : IDisposable
             {
                 session.SetTemporarySource(source.DisplayName);
                 session.UpdateItems(items);
-                session.JumpToItemImmediate(items[0].Id);
+                var first = session.Playlist.FirstOrDefault() ?? items[0];
+                session.JumpToItemImmediate(first.Id);
             });
             SetRemoteLoadStatus($"已切换到「{source.DisplayName}」({items.Count} 张)", autoClearMs: 3000);
         }
@@ -625,6 +642,7 @@ public sealed class MonitorManager : IDisposable
             // and keeps feeding the playlist. This avoids "click does nothing / stuck".
 
             long sid = -1;
+            string? firstError = null;
             object itemsLock = new();
             var collected = new List<WallpaperItem>();
             bool firstApplied = false;
@@ -726,7 +744,8 @@ public sealed class MonitorManager : IDisposable
                                 switchedToSession = true;
                                 session.SetTemporarySource(source.DisplayName);
                                 session.UpdateItems(final);
-                                session.JumpToItemImmediate(final[0].Id);
+                                var firstFinal = session.Playlist.FirstOrDefault() ?? final[0];
+                                session.JumpToItemImmediate(firstFinal.Id);
                             }
                             else
                             {
@@ -744,8 +763,14 @@ public sealed class MonitorManager : IDisposable
                 }
                 catch (Exception ex)
                 {
+                    firstError ??= ex.Message;
                     AppLogger.Info("QuickSource", $"scan failed {source.DisplayName}: {ex.GetType().Name}:{ex.Message}");
-                    await _dispatcher.InvokeAsync(() => unit.Widget.SetBuffering(false));
+                    await _dispatcher.InvokeAsync(() =>
+                    {
+                        unit.Widget.SetBuffering(false);
+                        unit.Widget.ShowErrorMessage($"远程连接失败：{ex.Message}");
+                    });
+                    SetRemoteLoadStatus($"远程连接失败：{ex.Message}", autoClearMs: 6000);
                     firstBatch.TrySetResult(false);
                 }
                 finally
@@ -767,7 +792,8 @@ public sealed class MonitorManager : IDisposable
                     switchedToSession = true;
                     session.SetTemporarySource(source.DisplayName);
                     session.UpdateItems(first);
-                    session.JumpToItemImmediate(first[0].Id);
+                    var firstBatchItem = session.Playlist.FirstOrDefault() ?? first[0];
+                    session.JumpToItemImmediate(firstBatchItem.Id);
                 });
                 SetRemoteLoadStatus(completed == firstBatch.Task
                     ? $"已切换到「{source.DisplayName}」(持续加载中...)"
@@ -775,7 +801,16 @@ public sealed class MonitorManager : IDisposable
             }
             else if (Volatile.Read(ref _quickSwitchGeneration) == gen)
             {
-                SetRemoteLoadStatus($"正在后台扫描「{source.DisplayName}」，扫描到后将自动切换...", autoClearMs: 5000);
+                firstError ??= remote.LastError;
+                string reason = string.IsNullOrWhiteSpace(firstError)
+                    ? "服务器未返回图片列表"
+                    : firstError;
+                await _dispatcher.InvokeAsync(() =>
+                {
+                    unit.Widget.SetBuffering(false);
+                    unit.Widget.ShowErrorMessage($"远程切换失败：{reason}");
+                });
+                SetRemoteLoadStatus($"远程切换失败：{reason}", autoClearMs: 6000);
             }
         }
     }
@@ -1094,10 +1129,11 @@ public sealed class MonitorManager : IDisposable
     }
 
     // Prefetch depth: keep the next few remote images in memory so switches are instant.
-    private const int RemotePrefetchDepth = 4;
-    private const int RemotePrefetchCacheMax = 16;
+    private const int RemotePrefetchDepth = 2;
+    private const int RemotePrefetchCacheMax = 8;
     private long _lastPreloadDiagTicks;
     private int _quickSwitchGeneration;
+    private readonly ConcurrentDictionary<string, long> _remotePreloadCooldown = new();
 
     private void PreloadNextRemoteItemIfNeeded(MonitorUnit unit)
     {
@@ -1118,12 +1154,16 @@ public sealed class MonitorManager : IDisposable
             string key = $"{remoteSrc.Id}|{item.FilePath}";
             if (_remotePreloadCache.ContainsKey(key) || _remotePreloadTasks.ContainsKey(key))
                 continue;
+            if (_remotePreloadCooldown.TryGetValue(key, out var until) && Environment.TickCount64 < until)
+                continue;
 
             var task = Task.Run<byte[]?>(async () =>
             {
                 await _remotePreloadGate.WaitAsync().ConfigureAwait(false);
                 try
                 {
+                    // Small spacing keeps NAS/WebDAV from answering 429 under burst load.
+                    await Task.Delay(250).ConfigureAwait(false);
                     if (_remotePreloadCache.TryGetValue(key, out var already))
                         return already;
                     if (Volatile.Read(ref _foregroundRemoteFetchCount) > 0)
@@ -1144,7 +1184,10 @@ public sealed class MonitorManager : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    AppLogger.Info("PreloadDiag", $"FETCH FAIL key={key} err={ex.GetType().Name}:{ex.Message}");
+                    string msg = ex.Message;
+                    long cooldownMs = msg.Contains("429") ? 60_000 : 20_000;
+                    _remotePreloadCooldown[key] = Environment.TickCount64 + cooldownMs;
+                    AppLogger.Info("PreloadDiag", $"FETCH FAIL key={key} cooldown={cooldownMs}ms err={ex.GetType().Name}:{msg}");
                     return null;
                 }
                 finally

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -388,6 +389,86 @@ public partial class FloatingWidgetWindow : Window
         return ((int)Math.Round(Width * _display.DpiScale), (int)Math.Round(Height * _display.DpiScale));
     }
 
+    private static bool IsCursorInOpenPopup(Popup? popup, int physX, int physY)
+    {
+        if (popup == null || !popup.IsOpen || popup.Child is not UIElement element)
+            return false;
+        try
+        {
+            var hwnd = (HwndSource.FromVisual(element) as HwndSource)?.Handle ?? IntPtr.Zero;
+            if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT rc))
+                return physX >= rc.Left && physX <= rc.Right && physY >= rc.Top && physY <= rc.Bottom;
+            var origin = element.PointToScreen(new Point(0, 0));
+            var size = element.RenderSize;
+            return physX >= origin.X && physX <= origin.X + size.Width &&
+                   physY >= origin.Y && physY <= origin.Y + size.Height;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    // --- Global outside-click hook: closes widget menus when the user clicks elsewhere. ---
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+    private static LowLevelMouseProc? _mouseHookProc;
+    private static IntPtr _mouseHookHandle;
+    private static int _mouseHookRefs;
+
+    private static void AttachOutsideClickHook()
+    {
+        try
+        {
+            if (_mouseHookHandle == IntPtr.Zero)
+            {
+                _mouseHookProc ??= OnLowLevelMouse;
+                _mouseHookHandle = SetWindowsHookEx(WH_MOUSE_LL, _mouseHookProc, GetModuleHandle(null), 0);
+            }
+            if (_mouseHookHandle != IntPtr.Zero) Interlocked.Increment(ref _mouseHookRefs);
+        }
+        catch { }
+    }
+
+    private static void DetachOutsideClickHook()
+    {
+        try
+        {
+            if (_mouseHookHandle != IntPtr.Zero && Interlocked.Decrement(ref _mouseHookRefs) <= 0)
+            {
+                UnhookWindowsHookEx(_mouseHookHandle);
+                _mouseHookHandle = IntPtr.Zero;
+                _mouseHookRefs = 0;
+            }
+        }
+        catch { }
+    }
+
+    private static IntPtr OnLowLevelMouse(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && wParam == (IntPtr)WM_LBUTTONDOWN)
+        {
+            try
+            {
+                var info = Marshal.PtrToStructure<MSLLHOOKSTRUCT>(lParam);
+                foreach (var w in Application.Current.Windows.OfType<FloatingWidgetWindow>())
+                    w.CloseOverlaysIfOutside(info.Pt.X, info.Pt.Y);
+            }
+            catch { }
+        }
+        return CallNextHookEx(_mouseHookHandle, nCode, wParam, lParam);
+    }
+
+    private void CloseOverlaysIfOutside(int x, int y)
+    {
+        if (!InteractionOpen) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        bool inWidget = hwnd != IntPtr.Zero && GetWindowRect(hwnd, out RECT own) &&
+                        x >= own.Left && x <= own.Right && y >= own.Top && y <= own.Bottom;
+        bool inMenu = IsCursorInOpenPopup(QuickSourcePopup, x, y) || IsCursorInOpenPopup(MoveTargetPopup, x, y);
+        if (!inWidget && !inMenu)
+            Dispatcher.InvokeAsync(CloseWidgetOverlays);
+    }
+
     private bool IsCursorInWidgetHoverZone(int physX, int physY)
     {
         if (physX < _display.Left || physX >= _display.Right || physY < _display.Top || physY >= _display.Bottom)
@@ -513,8 +594,12 @@ public partial class FloatingWidgetWindow : Window
 
     public void RefreshInfo() => UpdateTempSourceIndicator();
 
+    /// <summary>Show a short status message in the widget's bottom-right info area.</summary>
+    public void ShowMessage(string message) => ShowBriefMessage(message);
+
     private void UpdateTempSourceIndicator()
     {
+        if (_briefMessageActive) return; // 错误提示优先，不被来源信息覆盖
         var item = _session.CurrentItem;
         string? tempName = _session.TemporarySourceName;
 
@@ -802,6 +887,8 @@ public partial class FloatingWidgetWindow : Window
         if (ActionConfirmOverlay != null) ActionConfirmOverlay.Visibility = Visibility.Collapsed;
         _confirmOpen = false;
         if (MoveTargetPopup != null) MoveTargetPopup.IsOpen = false;
+        if (QuickSourcePopup != null) QuickSourcePopup.IsOpen = false;
+        _previewUntilUtc = DateTime.MinValue;
     }
 
     private void FavoriteBtn_Click(object sender, RoutedEventArgs e)
@@ -828,10 +915,15 @@ public partial class FloatingWidgetWindow : Window
         MoveTargetPopup.IsOpen = true;
     }
 
-    private void MoveTargetPopup_Opened(object sender, EventArgs e) => ShowAnimated();
+    private void MoveTargetPopup_Opened(object sender, EventArgs e)
+    {
+        AttachOutsideClickHook();
+        ShowAnimated();
+    }
 
     private void MoveTargetPopup_Closed(object sender, EventArgs e)
     {
+        DetachOutsideClickHook();
         if (!_isShown && !InteractionOpen) HideAnimated();
     }
 
@@ -872,17 +964,22 @@ public partial class FloatingWidgetWindow : Window
             ShowBriefMessage(error ?? "已删除当前壁纸");
     }
 
+    private bool _briefMessageActive;
     private readonly DispatcherTimer _briefTimer = new(DispatcherPriority.Normal)
     {
         Interval = TimeSpan.FromSeconds(2)
     };
 
-    private void ShowBriefMessage(string message)
+    public void ShowErrorMessage(string message) => ShowBriefMessage(message, 8);
+
+    private void ShowBriefMessage(string message, int seconds = 2)
     {
+        _briefMessageActive = true;
         FileMetaText.Visibility = Visibility.Collapsed;
         WallpaperInfoText.Text = message;
         WallpaperInfoText.Visibility = Visibility.Visible;
         _briefTimer.Stop();
+        _briefTimer.Interval = TimeSpan.FromSeconds(seconds);
         _briefTimer.Tick -= BriefTimerExpired;
         _briefTimer.Tick += BriefTimerExpired;
         _briefTimer.Start();
@@ -893,6 +990,7 @@ public partial class FloatingWidgetWindow : Window
     {
         _briefTimer.Stop();
         _briefTimer.Tick -= BriefTimerExpired;
+        _briefMessageActive = false;
         UpdateTempSourceIndicator();
     }
 
@@ -926,6 +1024,7 @@ public partial class FloatingWidgetWindow : Window
 
     private void QuickSourcePopup_Opened(object sender, EventArgs e)
     {
+        AttachOutsideClickHook();
         // Keep the widget visible and fully opaque while the picker is open.
         _previewUntilUtc = DateTime.UtcNow.AddHours(1);
         ShowAnimated();
@@ -933,6 +1032,7 @@ public partial class FloatingWidgetWindow : Window
 
     private void QuickSourcePopup_Closed(object sender, EventArgs e)
     {
+        DetachOutsideClickHook();
         // Release the forced-visible hold so normal hover auto-hide resumes.
         _previewUntilUtc = DateTime.MinValue;
     }
@@ -945,6 +1045,34 @@ public partial class FloatingWidgetWindow : Window
             await _manager.QuickSwitchSourceAsync(_display.DeviceName, src);
         }
     }
+
+    private const int WH_MOUSE_LL = 14;
+    private const int WM_LBUTTONDOWN = 0x0201;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSLLHOOKSTRUCT
+    {
+        public POINT Pt;
+        public int MouseData;
+        public int Flags;
+        public int Time;
+        public IntPtr ExtraInfo;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X; public int Y; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto)]
+    private static extern IntPtr GetModuleHandle(string lpModuleName);
 
     private const int SM_XVIRTUALSCREEN = 76;
     private const int SM_YVIRTUALSCREEN = 77;

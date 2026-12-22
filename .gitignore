@@ -22,3 +22,7 @@ searched-images/
 PersonalSlideshow-源码分析.md
 UI高保真预览.html
 界面重构预览.html
+
+# Public-repo privacy: never commit personal screenshots / donation QR codes
+docs/screenshots/
+docs/donate-*.png

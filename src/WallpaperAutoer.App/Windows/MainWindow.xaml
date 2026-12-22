@@ -1998,7 +1998,7 @@
                                 <ComboBoxItem Content="WebDAV 共享" Tag="RemoteWebDav"/>
                             </ComboBox>
                             <ui:TextBox x:Name="LanNameBox" Width="130" PlaceholderText="名称 (如 NAS)" Margin="0,0,6,2"/>
-                            <ui:TextBox x:Name="LanAddressBox" Width="230" PlaceholderText="\\192.168.1.10 或 http://ip:port/dav" Margin="0,0,6,2"/>
+                            <ui:TextBox x:Name="LanAddressBox" Width="230" PlaceholderText="\\192.168.1.x 或 http://ip:port/dav" Margin="0,0,6,2"/>
                             <ui:TextBox x:Name="LanUserBox" Width="100" PlaceholderText="用户名(可选)" Margin="0,0,6,2"/>
                             <ui:TextBox x:Name="LanPassBox" Width="100" PlaceholderText="密码(可选)" Margin="0,0,8,2"/>
                             <ui:Button Content="保存修改" Appearance="Primary" Padding="10,4" Margin="0,0,4,2" Click="SaveLanServerBtn_Click"/>
