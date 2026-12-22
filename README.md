@@ -65,8 +65,18 @@ dotnet run --project src/WallpaperAutoer.App/WallpaperAutoer.App.csproj
 
 ## 数据与隐私说明
 
-- 本仓库不包含任何个人账号、API Key、局域网地址、收款码或本地配置数据。
-- 演示截图已从公开仓库移除，避免暴露本机路径、共享目录和私人图库内容。
+- 本仓库不包含任何个人账号、API Key、局域网地址或本地配置数据。
+- 演示截图因可能包含本机路径、共享目录和私人图库内容，已从公开仓库移除。
 - 运行后的所有用户配置、图库索引、缩略图缓存与运行日志均保存在本机 `%LocalAppData%\WallpaperAutoer` 目录中。
 
 ---
+
+---
+
+## 打赏支持
+
+如果这个项目对你有帮助，欢迎请作者喝杯咖啡 ☕
+
+| 微信赞赏 | 支付宝赞赏 |
+| :---: | :---: |
+| <img src="docs/donate-wechat.png" width="220" alt="微信收款码"/> | <img src="docs/donate-alipay.png" width="220" alt="支付宝收款码"/> |
